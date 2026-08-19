@@ -2,6 +2,7 @@ package net.dagger.lootrush;
 
 import net.neoforged.neoforge.common.ModConfigSpec;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -105,6 +106,11 @@ public class Config {
     public static final ModConfigSpec.IntValue SCATTER_MAX_COORD = BUILDER
             .comment("Maximum coordinate for scatter teleport")
             .defineInRange("scatter-max-coord", 100000, 1000, 1000000);
+
+    public static void setBannedItems(List<String> entries) {
+        BANNED_ITEMS.set(new ArrayList<>(entries));
+        BANNED_ITEMS.save();
+    }
 
     static final ModConfigSpec SPEC = BUILDER.build();
 }

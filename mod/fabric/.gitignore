@@ -1,40 +1,37 @@
-# gradle
+# This module can also be opened independently of the repository root.
 
+# Gradle and Java build output
 .gradle/
 build/
+bin/
 out/
 classes/
+*.class
 
-# eclipse
-
-*.launch
-
-# idea
-
+# IDEs
 .idea/
+.vscode/
+.settings/
 *.iml
 *.ipr
 *.iws
-
-# vscode
-
-.settings/
-.vscode/
-bin/
+*.launch
 .classpath
 .project
 
-# macos
-
-*.DS_Store
-
-# fabric
-
+# Fabric development instance and diagnostics
 run/
-
-# java
-
-hs_err_*.log
-replay_*.log
+logs/
+hs_err_pid*.log
+replay_pid*.log
 *.hprof
 *.jfr
+
+# Local files
+*.log
+*.log.gz
+*.tmp
+*.bak
+*.swp
+*~
+.DS_Store

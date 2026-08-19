@@ -4,8 +4,8 @@
 
 ## English
 
-A mini-game for Minecraft servers based on Paper, where players compete to be the first to obtain a random item.
-Current release line targets Minecraft 26.x across Paper, NeoForge, and Fabric.
+A Minecraft mini-game where players compete to be the first to obtain a random item. LootRush is ready for Paper servers and NeoForge or Fabric modded servers.
+Current release line targets Minecraft 26.2 across all three platforms.
 
 ### Main Features
 
@@ -19,12 +19,15 @@ Current release line targets Minecraft 26.x across Paper, NeoForge, and Fabric.
 
 ### Installation
 
-1. Download the latest version of the plugin from Modrinth/CurseForge (you can also use Releases)
-2. Place the `LootRush.jar` file in your server's `plugins` folder or in the `mods` folder for the mod
-3. Restart the server or the game for the mod
-4. The plugin/mod is ready to use!
+Download the LootRush JAR for your platform from Modrinth, CurseForge, or the project releases.
 
-### Configuration
+- **Paper**: run Paper 26.2, then place the plugin JAR in the server's `plugins` folder.
+- **NeoForge**: install NeoForge 26.2.0.62, then place the NeoForge JAR in the instance or server's `mods` folder.
+- **Fabric**: install Fabric Loader 0.19.3 and Fabric API 0.158.0+26.2, then place the Fabric JAR in the instance or server's `mods` folder.
+
+Restart the server or game after installation.
+
+### Paper Configuration
 
 The plugin generates a `config.yml` file in the `plugins/LootRush` folder.
 You can configure the list of banned items that will not be selected as targets.
@@ -52,7 +55,7 @@ banned-items:
 
 ### Mod Configuration (NeoForge)
 
-The mod uses the standard NeoForge config file: `config/lootrush-common.toml`.
+The mod uses the standard NeoForge config file: `config/lootrush-common.toml`. Edit it while the game is stopped, then restart to apply changes. Changes made with `/lootrush banlist` are saved immediately.
 
 Example:
 
@@ -68,18 +71,33 @@ banned-items = [
 ]
 ```
 
+### Mod Configuration (Fabric)
+
+Fabric generates `config/lootrush.json` with the same options and banned-item list. Edit it while the game is stopped, then restart to apply changes. Changes made with `/lootrush banlist` are saved immediately:
+
+```json
+{
+  "swap-interval-seconds": 300,
+  "scatter-min-coord": 10000,
+  "scatter-max-coord": 100000,
+  "banned-items": ["minecraft:bedrock", "minecraft:barrier", "REGEX:.*_spawn_egg"]
+}
+```
+
 ### Requirements
 
-- **Minecraft**: 26.x (currently tested on 26.1.2)
-- **Server**: Paper 26.x (for plugin mode)
-- **Mod loaders**: NeoForge 26.x, Fabric Loader 0.19.2 + Fabric API 0.150.0+26.1.2
-- **Java**: 25 or higher for Paper 26.x (NeoForge/Fabric targets remain on Java 21)
+- **Minecraft**: 26.2
+- **Server**: Paper 26.2 (for plugin mode)
+- **Mod loaders**: NeoForge 26.2.0.62, Fabric Loader 0.19.3 and Fabric API 0.158.0+26.2
+- **Java**: 25 or higher
 
 ### Commands
 
 #### `/lootrush` (or `/lr`)
 
 Main command for managing the mini-game.
+
+`start`, `stop`, `status`, `skip`, `role`, `lang`, `debug`, and `banlist` are available on Paper, NeoForge, and Fabric. Ban-list changes made through commands are saved immediately.
 
 ##### Subcommands:
 
@@ -118,13 +136,14 @@ Main command for managing the mini-game.
 - `/lootrush debug` - toggles debug mode
     - Enables extra logs for chunk loading and safe location search
 
-- `/lootrush banlist` - shows current banned items list
-- `/lootrush banlist add <item|REGEX:...>` - adds item/pattern to banlist and saves config
-- `/lootrush banlist remove <item|REGEX:...>` - removes item/pattern from banlist and saves config
+- `/lootrush banlist` - shows the current banned-items list
+- `/lootrush banlist add <item|REGEX:...>` - adds an item or pattern to the ban list and saves the config
+- `/lootrush banlist remove <item|REGEX:...>` - removes an item or pattern from the ban list and saves the config
 
 ##### Permissions
 
-- `lootrush.admin` - permission for all commands (default: operators only)
+- Paper: `lootrush.admin` permission for all commands (default: operators only)
+- NeoForge and Fabric: Minecraft Game Master command level
 
 ### Usage
 
@@ -200,9 +219,8 @@ The plugin automatically filters items, excluding:
 - Teleportation may take some time with a large number of players due to chunk loading
 - Chunk loading speed depends on the host disk
 - The game works only in the overworld (not in Nether/End)
-- Legacy `1.21.x` support is best-effort and maintained via legacy branch/tag snapshots
-- Primary supported line is Minecraft 26.x
-- Fabric version is currently in active development
+- Legacy `1.21.x`, `26.1.x` support is best-effort and maintained via legacy branch/tag snapshots
+- Primary supported line is Minecraft 26.2
 
 ### Build Matrix
 
@@ -228,8 +246,8 @@ For questions and suggestions, please create an issue in the project repository.
 
 ## Русский
 
-Мини-игра для Minecraft серверов на базе Paper, в которой игроки соревнуются, кто первым добудет случайный предмет.
-Текущая основная линия релиза поддерживает Minecraft 26.x для Paper, NeoForge и Fabric.
+Мини-игра Minecraft, где игроки соревнуются, кто первым добудет случайный предмет. LootRush готов для Paper-серверов и модов NeoForge и Fabric.
+Текущая основная линия релиза поддерживает Minecraft 26.2 на всех трёх платформах.
 
 ### Основные функции
 
@@ -243,12 +261,15 @@ For questions and suggestions, please create an issue in the project repository.
 
 ### Установка
 
-1. Скачайте последнюю версию плагина из Modrinth/CurseForge (можно использовать и Releases в репозитории)
-2. Поместите файл `LootRush.jar` в папку `plugins` вашего сервера или в папку `mods` для мода
-3. Перезапустите сервер или игру в случае мода
-4. Плагин/мод готов к использованию!
+Скачайте JAR LootRush для вашей платформы из Modrinth, CurseForge или релизов проекта.
 
-### Конфигурация
+- **Paper**: запустите Paper 26.2 и поместите JAR плагина в папку `plugins` сервера.
+- **NeoForge**: установите NeoForge 26.2.0.62 и поместите JAR NeoForge в папку `mods` сборки или сервера.
+- **Fabric**: установите Fabric Loader 0.19.3 и Fabric API 0.158.0+26.2, затем поместите JAR Fabric в папку `mods` сборки или сервера.
+
+После установки перезапустите сервер или игру.
+
+### Конфигурация Paper
 
 Плагин создает файл `config.yml` в папке `plugins/LootRush`.
 Вы можете настроить список запрещенных предметов, которые не будут выбираться в качестве цели.
@@ -256,7 +277,7 @@ For questions and suggestions, please create an issue in the project repository.
 ```yaml
 # Конфигурация LootRush
 # banned-items: Список предметов, которые не должны появляться в игре.
-# Можно использовать точные названия (например, BEDROCK) или регулярні выражения, начинающиеся с "REGEX:"
+# Можно использовать точные названия (например, BEDROCK) или регулярные выражения, начинающиеся с "REGEX:"
 
 # swap-interval-seconds: Интервал между сменами мест в секундах (по умолчанию 300 секунд = 5 минут)
 swap-interval-seconds: 300
@@ -276,7 +297,7 @@ banned-items:
 
 ### Конфигурация мода (NeoForge)
 
-Мод использует стандартный конфиг NeoForge: `config/lootrush-common.toml`.
+Мод использует стандартный конфиг NeoForge: `config/lootrush-common.toml`. Меняйте его при остановленной игре, затем перезапустите её для применения изменений. Изменения через `/lootrush banlist` сохраняются сразу.
 
 Пример:
 
@@ -292,18 +313,33 @@ banned-items = [
 ]
 ```
 
+### Конфигурация мода (Fabric)
+
+Fabric создаёт `config/lootrush.json` с теми же параметрами и списком запрещённых предметов. Меняйте файл при остановленной игре, затем перезапустите её. Изменения через `/lootrush banlist` сохраняются сразу:
+
+```json
+{
+  "swap-interval-seconds": 300,
+  "scatter-min-coord": 10000,
+  "scatter-max-coord": 100000,
+  "banned-items": ["minecraft:bedrock", "minecraft:barrier", "REGEX:.*_spawn_egg"]
+}
+```
+
 ### Требования
 
-- **Minecraft**: 26.x (актуально протестировано на 26.1.2)
-- **Сервер**: Paper 26.x
-- **Мод-лоадеры**: NeoForge 26.x, Fabric Loader 0.19.2 + Fabric API 0.150.0+26.1.2
-- **Java**: 25+ для Paper 26.x (для NeoForge/Fabric — 21+)
+- **Minecraft**: 26.2
+- **Сервер**: Paper 26.2
+- **Мод-лоадеры**: NeoForge 26.2.0.62, Fabric Loader 0.19.3 и Fabric API 0.158.0+26.2
+- **Java**: 25+
 
-### Команди
+### Команды
 
 #### `/lootrush` (или `/lr`)
 
 Основная команда для управления мини-игрой.
+
+`start`, `stop`, `status`, `skip`, `role`, `lang`, `debug` и `banlist` доступны в Paper, NeoForge и Fabric. Изменения banlist через команды сохраняются сразу.
 
 ##### Подкоманды:
 
@@ -343,12 +379,13 @@ banned-items = [
     - Включает дополнительные логи для загрузки чанков и поиска безопасных локаций
 
 - `/lootrush banlist` - показывает текущий список запрещённых предметов
-- `/lootrush banlist add <item|REGEX:...>` - добавляет предмет/шаблон в banlist и сохраняет конфиг
-- `/lootrush banlist remove <item|REGEX:...>` - удаляет предмет/шаблон из banlist и сохраняет конфиг
+- `/lootrush banlist add <item|REGEX:...>` - добавляет предмет или шаблон в banlist и сохраняет конфиг
+- `/lootrush banlist remove <item|REGEX:...>` - удаляет предмет или шаблон из banlist и сохраняет конфиг
 
 ##### Разрешения
 
-- `lootrush.admin` - разрешение для всех команд (по умолчанию только для операторов)
+- Paper: разрешение `lootrush.admin` для всех команд (по умолчанию только для операторов)
+- NeoForge и Fabric: уровень прав Minecraft Game Master
 
 ### Использование
 
@@ -360,7 +397,7 @@ banned-items = [
    /lootrush role player @a
    ```
 
-2. Запустить игру:
+2. Запустите игру:
 
    ```
    /lootrush start
@@ -424,9 +461,18 @@ banned-items = [
 - Телепортация может занять некоторое время при большом количестве игроков из-за загрузки чанков
 - Скорость загрузки чанков зависит от диска хоста
 - Игра работает только в обычном мире (не в Nether/End)
-- Линия Minecraft 1.21.x поддерживается в режиме best-effort через legacy ветки/теги
-- Основная поддерживаемая линия — Minecraft 26.x
-- Версия для Fabric сейчас находится в активной разработке
+- Линия Minecraft `1.21.x`, `26.1.x` поддерживается в режиме best-effort через legacy ветки/теги
+- Основная поддерживаемая линия — Minecraft `26.2`
+
+### Матрица сборок
+
+Этот репозиторий содержит три независимые Gradle-цели:
+
+- **Плагин Paper (корень проекта)**: `./gradlew build`
+- **Мод NeoForge**: `cd mod/neoforge && ./gradlew build`
+- **Мод Fabric**: `cd mod/fabric && ./gradlew build`
+
+CI в `.github/workflows/build.yml` собирает все три цели.
 
 ### Лицензия
 

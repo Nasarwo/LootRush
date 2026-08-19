@@ -27,12 +27,19 @@ neoForge {
     runs {
         client {
             client()
+            // NeoForge otherwise prefers X11 even in a Wayland-only Linux session.
+            if (System.getenv('WAYLAND_DISPLAY')) {
+                systemProperty 'MC_DEBUG_ENABLED', 'true'
+                systemProperty 'MC_DEBUG_PREFER_WAYLAND', 'true'
+            }
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
         }
 
         server {
             server()
             programArgument '--nogui'
+            // Keep the development server independent from Paper's default port (25565).
+            programArguments.addAll '--port', '25566'
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
         }
 

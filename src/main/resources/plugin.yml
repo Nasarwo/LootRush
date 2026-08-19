@@ -4,7 +4,7 @@ version: ${version}
 description: Мини-игра в которой нужно найти случайный предмет и подставлять противников перед телепортом
 authors: [nasarwo]
 website:
-api-version: 1.26
+api-version: 26.2
 load: STARTUP
 
 commands:

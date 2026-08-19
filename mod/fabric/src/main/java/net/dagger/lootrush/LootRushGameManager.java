@@ -2,6 +2,10 @@ package net.dagger.lootrush;
 
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.context.CommandContext;
+import net.dagger.lootrush.game.GameState;
+import net.dagger.lootrush.game.Role;
+import net.dagger.lootrush.service.*;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
@@ -9,6 +13,8 @@ import net.minecraft.commands.arguments.EntityArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.network.protocol.game.ClientboundSoundPacket;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -16,510 +22,759 @@ import net.minecraft.server.permissions.Permission;
 import net.minecraft.server.permissions.PermissionLevel;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.GameType;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 public class LootRushGameManager {
-    private static final int MAX_LIVES = 5;
     private static final int COUNTDOWN_SECONDS = 10;
-    private static final int SWAP_SECONDS = 300;
-    private static final int SCATTER_MIN = 10000;
-    private static final int SCATTER_MAX = 100000;
 
-    private final Set<String> bannedExact = new HashSet<>();
-    private final List<String> bannedRegex = new ArrayList<>();
-    private final Map<UUID, Role> roles = new HashMap<>();
-    private final Map<UUID, Integer> lives = new HashMap<>();
-    private final Map<UUID, String> langs = new HashMap<>();
-    private final Map<UUID, Integer> wins = new HashMap<>();
+    private final LanguageService languageService;
+    private final RoleService roleService;
+    private final TeleportService teleportService;
+    private final SwapService swapService;
+    private final ItemService itemService;
+    private final Consumer<List<String>> banlistSaver;
+    private final LivesService livesService;
+    private final ScoreboardService scoreboardService;
+    private final TimerService timerService;
+    private final WinService winService;
+    private final WinCountService winCountService;
+    private final GameInfoService gameInfoService;
 
     private MinecraftServer server;
     private GameState state = GameState.IDLE;
     private Item targetItem;
-    private int countdownLeft = 0;
-    private long lastSecondTick = 0L;
-    private long gameStartMs = 0L;
+    private boolean debugEnabled = false;
 
-    public LootRushGameManager(MinecraftServer server) {
-        this.server = server;
-        initDefaultBans();
+    private boolean isCountingDown = false;
+    private int countdownSecondsLeft = 0;
+    private long lastCountdownTick = 0;
+    private final Map<UUID, BlockPos> countdownPositions = new HashMap<>();
+
+    public LootRushGameManager(List<String> bannedItems, int swapIntervalSeconds, int scatterMinCoord, int scatterMaxCoord,
+                               Consumer<List<String>> banlistSaver) {
+        this.languageService = new LanguageService();
+        this.roleService = new RoleService(languageService);
+        this.itemService = new ItemService(bannedItems);
+        this.banlistSaver = banlistSaver;
+        this.livesService = new LivesService();
+        this.scoreboardService = new ScoreboardService(languageService);
+        this.timerService = new TimerService(scoreboardService);
+        this.winService = new WinService(roleService);
+        this.winCountService = new WinCountService(languageService);
+        this.gameInfoService = new GameInfoService(languageService);
+
+        this.teleportService = new TeleportService(languageService, scatterMinCoord, scatterMaxCoord);
+
+        this.swapService = new SwapService(
+                languageService,
+                () -> state == GameState.ACTIVE && targetItem != null,
+                this::getActiveParticipants,
+                this::broadcastToParticipants,
+                gameInfoService::setProgress,
+                swapIntervalSeconds);
     }
 
     public void setServer(MinecraftServer server) {
         this.server = server;
+        if (winCountService != null) {
+            winCountService.setServer(server);
+            if (server != null) {
+                server.execute(() -> winCountService.updateTabListForAll());
+            }
+        }
     }
 
-    public void onServerStopped() {
-        state = GameState.IDLE;
-        targetItem = null;
-        lives.clear();
+    private WorldService getWorldService() {
+        if (this.server == null) return null;
+        return new WorldService(server);
     }
 
     public void registerCommands(CommandDispatcher<CommandSourceStack> dispatcher) {
-        registerRoot(dispatcher, "lootrush");
-        registerRoot(dispatcher, "lr");
+        registerLootRushCommand(dispatcher, "lootrush");
+        registerLootRushCommand(dispatcher, "lr");
     }
 
-    private void registerRoot(CommandDispatcher<CommandSourceStack> dispatcher, String root) {
+    private void registerLootRushCommand(CommandDispatcher<CommandSourceStack> dispatcher, String root) {
         dispatcher.register(Commands.literal(root)
                 .requires(source -> source.permissions().hasPermission(new Permission.HasCommandLevel(PermissionLevel.GAMEMASTERS)))
-                .executes(ctx -> usage(ctx.getSource()))
-                .then(Commands.literal("start").executes(ctx -> start(ctx.getSource())))
-                .then(Commands.literal("stop").executes(ctx -> stop(ctx.getSource())))
-                .then(Commands.literal("status").executes(ctx -> status(ctx.getSource())))
-                .then(Commands.literal("skip").executes(ctx -> skip(ctx.getSource())))
+                .executes(this::handleUsage)
+                .then(Commands.literal("start").executes(this::handleStart))
+                .then(Commands.literal("stop").executes(this::handleStop))
+                .then(Commands.literal("status").executes(this::handleStatus))
+                .then(Commands.literal("skip").executes(this::handleSkip))
+                .then(Commands.literal("debug").executes(this::handleDebug))
+                .then(Commands.literal("banlist")
+                        .executes(this::handleBanlist)
+                        .then(Commands.literal("add")
+                                .executes(this::handleBanlistUsage)
+                                .then(Commands.argument("entry", StringArgumentType.word())
+                                        .executes(this::handleBanlistAdd)))
+                        .then(Commands.literal("remove")
+                                .executes(this::handleBanlistUsage)
+                                .then(Commands.argument("entry", StringArgumentType.word())
+                                        .executes(this::handleBanlistRemove))))
                 .then(Commands.literal("lang")
+                        .executes(this::handleLangUsage)
                         .then(Commands.argument("language", StringArgumentType.word())
-                                .executes(ctx -> lang(ctx.getSource(), StringArgumentType.getString(ctx, "language")))))
+                                .suggests((context, builder) -> {
+                                    for (String lang : List.of("ru", "en", "ua")) {
+                                        if (lang.startsWith(builder.getRemaining().toLowerCase())) {
+                                            builder.suggest(lang);
+                                        }
+                                    }
+                                    return builder.buildFuture();
+                                })
+                                .executes(this::handleLang)))
                 .then(Commands.literal("role")
+                        .executes(this::handleRoleUsage)
                         .then(Commands.argument("role", StringArgumentType.word())
+                                .suggests((context, builder) -> {
+                                    for (String role : List.of("player", "spectator")) {
+                                        if (role.startsWith(builder.getRemaining().toLowerCase())) {
+                                            builder.suggest(role);
+                                        }
+                                    }
+                                    return builder.buildFuture();
+                                })
+                                .executes(this::handleRoleSelf)
                                 .then(Commands.argument("targets", EntityArgument.players())
-                                        .executes(ctx -> role(ctx.getSource(), StringArgumentType.getString(ctx, "role"), EntityArgument.getPlayers(ctx, "targets"))))))
+                                        .executes(this::handleRole))))
         );
     }
 
-    public void onServerTick() {
-        if (server == null) return;
-        long now = System.currentTimeMillis();
-
-        if (state == GameState.COUNTDOWN && now - lastSecondTick >= 1000L) {
-            lastSecondTick = now;
-            if (countdownLeft <= 0) {
-                state = GameState.ACTIVE;
-                gameStartMs = now;
-                broadcast(tr("start_good_luck") + formatItem(targetItem));
-            } else {
-                broadcast(tr("start_in") + " " + countdownLeft + "...");
-                countdownLeft--;
-            }
-        }
-
-        if (state == GameState.ACTIVE && now - lastSecondTick >= 1000L) {
-            lastSecondTick = now;
-            checkLastPlayerStanding();
-            long elapsedSec = (now - gameStartMs) / 1000L;
-            if (elapsedSec > 0 && elapsedSec % SWAP_SECONDS == 0) {
-                performSwap();
-            }
-        }
-    }
-
-    public void onPlayerJoin(ServerPlayer player) {
-        roles.putIfAbsent(player.getUUID(), Role.PLAYER);
-        langs.putIfAbsent(player.getUUID(), "ru");
-        send(player, tr(player, "welcome"));
-        updateWinsTab(player);
-    }
-
-    public void onPlayerQuit(ServerPlayer player) {
-        if (state == GameState.ACTIVE || state == GameState.COUNTDOWN) {
-            checkLastPlayerStanding();
-        }
-    }
-
-    public void onPlayerRespawn(ServerPlayer oldPlayer, ServerPlayer newPlayer, boolean alive) {
-        UUID oldId = oldPlayer.getUUID();
-        UUID newId = newPlayer.getUUID();
-        if (!oldId.equals(newId)) {
-            roles.put(newId, roles.getOrDefault(oldId, Role.PLAYER));
-            lives.put(newId, lives.getOrDefault(oldId, MAX_LIVES));
-            langs.put(newId, langs.getOrDefault(oldId, "ru"));
-        }
-        if (state == GameState.ACTIVE && roleOf(newPlayer) == Role.PLAYER) {
-            int left = lives.merge(newPlayer.getUUID(), -1, Integer::sum);
-            if (left <= 0) {
-                roles.put(newPlayer.getUUID(), Role.SPECTATOR);
-                newPlayer.setGameMode(GameType.SPECTATOR);
-                send(newPlayer, tr(newPlayer, "no_lives"));
-            } else {
-                send(newPlayer, tr(newPlayer, "lives_left") + " " + left + "/" + MAX_LIVES);
-            }
-            checkLastPlayerStanding();
-        }
-    }
-
-    public void onPotentialTargetItemInteraction(ServerPlayer player, Item usedItem) {
-        if (state != GameState.ACTIVE || targetItem == null || roleOf(player) != Role.PLAYER) return;
-        if (Objects.equals(usedItem, targetItem) && hasTargetItem(player)) {
-            endWithWinner(player, true);
-        }
-    }
-
-    public boolean canBreakBlock(ServerPlayer player) {
-        return !(state == GameState.COUNTDOWN && roleOf(player) == Role.PLAYER);
-    }
-
-    private int usage(CommandSourceStack source) {
-        source.sendFailure(Component.literal("/lootrush <start|stop|status|skip|role|lang>"));
+    private int handleUsage(CommandContext<CommandSourceStack> context) {
+        LanguageService.Language lang = getLanguage(context.getSource());
+        context.getSource().sendFailure(Messages.get(lang, Messages.MessageKey.USAGE));
         return 0;
     }
 
-    private int start(CommandSourceStack source) {
-        if (server == null) return 0;
+    private int handleStart(CommandContext<CommandSourceStack> context) {
+        CommandSourceStack source = context.getSource();
+        LanguageService.Language lang = getLanguage(source);
+
         if (state != GameState.IDLE) {
-            source.sendFailure(Component.literal(tr("already_running")));
+            source.sendFailure(Messages.get(lang, Messages.MessageKey.GAME_ALREADY_RUNNING));
             return 0;
         }
-        List<ServerPlayer> online = server.getPlayerList().getPlayers();
+
+        List<ServerPlayer> online = source.getServer().getPlayerList().getPlayers();
         List<ServerPlayer> participants = online.stream()
-                .filter(p -> roleOf(p) == Role.PLAYER)
+                .filter(player -> roleService.getRole(player) == Role.PLAYER)
                 .collect(Collectors.toList());
+        List<ServerPlayer> spectators = online.stream()
+                .filter(player -> roleService.getRole(player) == Role.SPECTATOR)
+                .collect(Collectors.toList());
+
         if (participants.isEmpty()) {
-            source.sendFailure(Component.literal(tr("no_players")));
+            source.sendFailure(Messages.get(lang, Messages.MessageKey.NO_PLAYERS));
             return 0;
         }
 
-        targetItem = pickRandomItem();
-        if (targetItem == null) {
-            source.sendFailure(Component.literal("No valid target item available"));
-            return 0;
-        }
-
+        targetItem = itemService.pickRandomItem();
         state = GameState.COUNTDOWN;
-        countdownLeft = COUNTDOWN_SECONDS;
-        lastSecondTick = System.currentTimeMillis();
-        lives.clear();
-
+        roleService.prepareSpectators(spectators);
         try {
-            prepareWorldStateForLoading();
+            getWorldService().setWorldStateForLoading();
         } catch (Exception e) {
-            LootRush.LOGGER.atLevel(org.slf4j.event.Level.WARN).log("Failed to apply loading world state, continuing with defaults", e);
+            LootRush.LOGGER.warn("Failed to apply loading world state, continuing with defaults", e);
         }
+        getWorldService().setSafetyBorder();
 
         for (ServerPlayer player : online) {
-            if (roleOf(player) == Role.SPECTATOR) {
-                player.setGameMode(GameType.SPECTATOR);
-            } else {
-                player.setGameMode(GameType.SURVIVAL);
-                lives.put(player.getUUID(), MAX_LIVES);
-            }
+            BlockPos spawnPos = player.level().getLevelData().getRespawnData().pos();
+            player.teleportTo(spawnPos.getX(), spawnPos.getY(), spawnPos.getZ());
             clearInventory(player);
-            scatterTeleport(player);
         }
 
-        broadcast(tr("target_item") + " " + formatItem(targetItem));
-        playSoundAll(SoundEvents.ENDER_DRAGON_GROWL, 1.0f, 1.0f);
+        broadcast(Messages.MessageKey.RANDOM_ITEM_HEADER);
+        for (ServerPlayer player : online) {
+            LanguageService.Language playerLang = languageService.getLanguage(player);
+            MutableComponent msg = Component.empty()
+                    .append(Messages.get(playerLang, Messages.MessageKey.NEED_TO_OBTAIN))
+                    .append(formatItem(targetItem).withStyle(ChatFormatting.AQUA));
+            player.sendSystemMessage(msg);
+        }
+        if (server != null) {
+            LanguageService.Language defaultLang = languageService.getDefaultLanguage();
+            server.sendSystemMessage(Component.empty()
+                    .append(Messages.get(defaultLang, Messages.MessageKey.NEED_TO_OBTAIN))
+                    .append(formatItem(targetItem).withStyle(ChatFormatting.AQUA)));
+        }
+
+        playSoundForAll(SoundEvents.ENDER_DRAGON_GROWL, 1.0f, 1.0f);
+
+        List<ServerPlayer> participantsSnapshot = new ArrayList<>(participants);
+        livesService.initializeLives(participantsSnapshot);
+        scoreboardService.createScoreboard(source.getServer().getScoreboard(), livesService.getAllLives(), online);
+
+        teleportService.scatterPlayers(participantsSnapshot).whenComplete((ignored, throwable) -> {
+             source.getServer().execute(() -> {
+                 if (throwable != null) {
+                     if (isCancellation(throwable)) {
+                         return;
+                     }
+                     LootRush.LOGGER.error("Не удалось телепортировать игроков", throwable);
+                     stopGame(false);
+                     source.sendFailure(Component.literal("Не удалось телепортировать игроков: " + throwable.getMessage()));
+                     return;
+                 }
+                 if (state != GameState.COUNTDOWN) return;
+
+                 winService.removeTargetItemFromPlayers(participantsSnapshot, targetItem);
+                 getWorldService().setWorldStateActive();
+                 getWorldService().resetBorder();
+                 gameInfoService.showTargetItem(targetItem, online);
+                 startCountdown();
+             });
+        });
+
         return 1;
     }
 
-    private int stop(CommandSourceStack source) {
+    private boolean isCancellation(Throwable throwable) {
+        Throwable current = throwable;
+        while (current != null) {
+            if (current instanceof java.util.concurrent.CancellationException) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
+    private int handleStop(CommandContext<CommandSourceStack> context) {
+        CommandSourceStack source = context.getSource();
+        LanguageService.Language lang = getLanguage(source);
+
         if (state == GameState.IDLE) {
-            source.sendFailure(Component.literal(tr("already_stopped")));
+            source.sendFailure(Messages.get(lang, Messages.MessageKey.GAME_ALREADY_STOPPED));
             return 0;
         }
-        stopInternal(true);
-        broadcast(tr("stopped"));
+
+        stopGame(true);
+        broadcast(Messages.MessageKey.GAME_STOPPED);
         return 1;
     }
 
-    private int status(CommandSourceStack source) {
-        if (state == GameState.IDLE) {
-            source.sendSuccess(() -> Component.literal(tr("status_idle")), false);
-        } else if (state == GameState.COUNTDOWN) {
-            source.sendSuccess(() -> Component.literal(tr("status_countdown") + " " + formatItem(targetItem)), false);
-        } else {
-            source.sendSuccess(() -> Component.literal(tr("status_active") + " " + formatItem(targetItem)), false);
-        }
-        return 1;
-    }
-
-    private int skip(CommandSourceStack source) {
-        if (state == GameState.IDLE) {
-            source.sendFailure(Component.literal(tr("game_not_active")));
+    private int handleSkip(CommandContext<CommandSourceStack> context) {
+        LanguageService.Language lang = getLanguage(context.getSource());
+        if (state != GameState.ACTIVE && state != GameState.COUNTDOWN) {
+            context.getSource().sendFailure(Messages.get(lang, Messages.MessageKey.GAME_NOT_ACTIVE));
             return 0;
         }
-        targetItem = pickRandomItem();
         if (targetItem == null) {
-            source.sendFailure(Component.literal("Failed to pick a new item"));
+            context.getSource().sendFailure(Messages.get(lang, Messages.MessageKey.NO_CURRENT_ITEM));
             return 0;
         }
-        broadcast(tr("item_skipped") + " " + formatItem(targetItem));
+
+        targetItem = itemService.pickRandomItem();
+        gameInfoService.updateTargetItem(targetItem);
+        if (server != null) {
+            winService.removeTargetItemFromPlayers(server.getPlayerList().getPlayers(), targetItem);
+        }
+
+        if (server != null) {
+            for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+                LanguageService.Language playerLang = languageService.getLanguage(player);
+                player.sendSystemMessage(Component.empty()
+                        .append(Messages.get(playerLang, Messages.MessageKey.ITEM_SKIPPED))
+                        .append(Messages.get(playerLang, Messages.MessageKey.NEW_ITEM))
+                        .append(formatItem(targetItem).withStyle(ChatFormatting.AQUA)));
+            }
+            LanguageService.Language defaultLang = languageService.getDefaultLanguage();
+            server.sendSystemMessage(Component.empty()
+                    .append(Messages.get(defaultLang, Messages.MessageKey.ITEM_SKIPPED))
+                    .append(Messages.get(defaultLang, Messages.MessageKey.NEW_ITEM))
+                    .append(formatItem(targetItem).withStyle(ChatFormatting.AQUA)));
+        }
         return 1;
     }
 
-    private int lang(CommandSourceStack source, String langCode) {
-        String lc = langCode.toLowerCase(Locale.ROOT);
-        if (!lc.equals("ru") && !lc.equals("en") && !lc.equals("ua")) {
-            source.sendFailure(Component.literal(tr("lang_unknown")));
+    private int handleStatus(CommandContext<CommandSourceStack> context) {
+        LanguageService.Language lang = getLanguage(context.getSource());
+        if (state == GameState.IDLE) {
+            context.getSource().sendSuccess(() -> Messages.get(lang, Messages.MessageKey.GAME_NOT_STARTED), false);
+        } else if (state == GameState.COUNTDOWN) {
+            context.getSource().sendSuccess(() -> Component.empty()
+                    .append(Messages.get(lang, Messages.MessageKey.COUNTDOWN_IN_PROGRESS))
+                    .append(formatItem(targetItem).withStyle(ChatFormatting.AQUA)), false);
+        } else {
+            context.getSource().sendSuccess(() -> Component.empty()
+                    .append(Messages.get(lang, Messages.MessageKey.GAME_ACTIVE))
+                    .append(formatItem(targetItem).withStyle(ChatFormatting.AQUA)), false);
+        }
+        return 1;
+    }
+
+    private int handleDebug(CommandContext<CommandSourceStack> context) {
+        debugEnabled = !debugEnabled;
+        teleportService.setDebugEnabled(debugEnabled);
+        LanguageService.Language lang = getLanguage(context.getSource());
+        if (debugEnabled) {
+            context.getSource().sendSuccess(() -> Messages.get(lang, Messages.MessageKey.DEBUG_ENABLED), false);
+        } else {
+            context.getSource().sendSuccess(() -> Messages.get(lang, Messages.MessageKey.DEBUG_DISABLED), false);
+        }
+        return 1;
+    }
+
+    private int handleLang(CommandContext<CommandSourceStack> context) {
+        String langCode = StringArgumentType.getString(context, "language");
+        LanguageService.Language newLang = LanguageService.Language.fromCode(langCode);
+
+        if (!Objects.equals(langCode, "ru") && !Objects.equals(langCode, "en") && !Objects.equals(langCode, "ua")) {
+            LanguageService.Language lang = getLanguage(context.getSource());
+            context.getSource().sendFailure(Messages.get(lang, Messages.MessageKey.UNKNOWN_LANGUAGE));
             return 0;
         }
-        if (source.getEntity() instanceof ServerPlayer player) {
-            langs.put(player.getUUID(), lc);
-            source.sendSuccess(() -> Component.literal(tr(player, "lang_set") + " " + lc), false);
-            updateWinsTab(player);
-            return 1;
+
+        if (context.getSource().getEntity() instanceof ServerPlayer player) {
+            LanguageService.Language oldLang = languageService.getLanguage(player);
+            languageService.setLanguage(player, newLang);
+            teleportService.onPlayerLanguageChanged(player, oldLang, newLang);
+            gameInfoService.updateLanguage(player, oldLang, newLang);
+            if (server != null) {
+                scoreboardService.updateLanguage(server.getScoreboard(), player, newLang);
+                winCountService.updateTabListForAll();
+            }
+            String langName;
+            if (newLang == LanguageService.Language.EN) {
+                langName = "English";
+            } else if (newLang == LanguageService.Language.UK) {
+                langName = "Українська";
+            } else {
+                langName = "Русский";
+            }
+            context.getSource().sendSuccess(() -> Messages.get(newLang, Messages.MessageKey.LANGUAGE_SET, langName), false);
+        } else {
+            LanguageService.Language lang = getLanguage(context.getSource());
+            context.getSource().sendSuccess(() -> Messages.get(lang, Messages.MessageKey.CURRENT_LANGUAGE,
+                    languageService.getDefaultLanguage().getCode()), false);
         }
-        source.sendFailure(Component.literal("Only players can set personal language"));
+        return 1;
+    }
+
+    private int handleLangUsage(CommandContext<CommandSourceStack> context) {
+        LanguageService.Language lang = getLanguage(context.getSource());
+        context.getSource().sendFailure(Messages.get(lang, Messages.MessageKey.LANG_USAGE));
         return 0;
     }
 
-    private int role(CommandSourceStack source, String roleName, Collection<ServerPlayer> targets) {
+    private int handleBanlist(CommandContext<CommandSourceStack> context) {
+        LanguageService.Language lang = getLanguage(context.getSource());
+        List<String> bannedItems = itemService.getBannedItems();
+        if (bannedItems.isEmpty()) {
+            context.getSource().sendSuccess(() -> Messages.get(lang, Messages.MessageKey.BANLIST_EMPTY), false);
+            return 1;
+        }
+
+        context.getSource().sendSuccess(() -> Messages.get(lang, Messages.MessageKey.BANLIST_HEADER), false);
+        for (String entry : bannedItems) {
+            context.getSource().sendSuccess(() -> Messages.get(lang, Messages.MessageKey.BANLIST_ENTRY, entry), false);
+        }
+        return bannedItems.size();
+    }
+
+    private int handleBanlistUsage(CommandContext<CommandSourceStack> context) {
+        LanguageService.Language lang = getLanguage(context.getSource());
+        context.getSource().sendFailure(Messages.get(lang, Messages.MessageKey.BANLIST_USAGE));
+        return 0;
+    }
+
+    private int handleBanlistAdd(CommandContext<CommandSourceStack> context) {
+        String entry = StringArgumentType.getString(context, "entry");
+        LanguageService.Language lang = getLanguage(context.getSource());
+        if (!itemService.addBannedItem(entry)) {
+            context.getSource().sendFailure(Messages.get(lang, Messages.MessageKey.BANLIST_ADD_FAILED, entry));
+            return 0;
+        }
+
+        banlistSaver.accept(itemService.getBannedItems());
+        context.getSource().sendSuccess(() -> Messages.get(lang, Messages.MessageKey.BANLIST_ADDED,
+                ItemService.normalizeEntry(entry)), false);
+        return 1;
+    }
+
+    private int handleBanlistRemove(CommandContext<CommandSourceStack> context) {
+        String entry = StringArgumentType.getString(context, "entry");
+        LanguageService.Language lang = getLanguage(context.getSource());
+        if (!itemService.removeBannedItem(entry)) {
+            context.getSource().sendFailure(Messages.get(lang, Messages.MessageKey.BANLIST_REMOVE_FAILED, entry));
+            return 0;
+        }
+
+        banlistSaver.accept(itemService.getBannedItems());
+        context.getSource().sendSuccess(() -> Messages.get(lang, Messages.MessageKey.BANLIST_REMOVED,
+                ItemService.normalizeEntry(entry)), false);
+        return 1;
+    }
+
+    private int handleRoleUsage(CommandContext<CommandSourceStack> context) {
+        LanguageService.Language lang = getLanguage(context.getSource());
+        context.getSource().sendFailure(Messages.get(lang, Messages.MessageKey.ROLE_USAGE));
+        return 0;
+    }
+
+    private int handleRoleSelf(CommandContext<CommandSourceStack> context) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        if (!(context.getSource().getEntity() instanceof ServerPlayer player)) {
+            LanguageService.Language lang = getLanguage(context.getSource());
+            context.getSource().sendFailure(Messages.get(lang, Messages.MessageKey.NEED_PLAYER_OR_SELECTOR));
+            return 0;
+        }
+        String roleName = StringArgumentType.getString(context, "role");
+        return handleRoleInternal(context, roleName, List.of(player));
+    }
+
+    private int handleRole(CommandContext<CommandSourceStack> context) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        String roleName = StringArgumentType.getString(context, "role");
+        Collection<ServerPlayer> targets = EntityArgument.getPlayers(context, "targets");
+        return handleRoleInternal(context, roleName, new ArrayList<>(targets));
+    }
+
+    private int handleRoleInternal(CommandContext<CommandSourceStack> context, String roleName, List<ServerPlayer> targets) {
+        LanguageService.Language lang = getLanguage(context.getSource());
+        if (!context.getSource().permissions().hasPermission(new Permission.HasCommandLevel(PermissionLevel.GAMEMASTERS))) {
+            context.getSource().sendFailure(Messages.get(lang, Messages.MessageKey.NO_PERMISSION_ROLE));
+            return 0;
+        }
+        if (targets.isEmpty()) {
+            context.getSource().sendFailure(Messages.get(lang, Messages.MessageKey.NEED_PLAYER_OR_SELECTOR));
+            return 0;
+        }
+
         Role newRole;
         if ("player".equalsIgnoreCase(roleName)) {
             newRole = Role.PLAYER;
         } else if ("spectator".equalsIgnoreCase(roleName)) {
             newRole = Role.SPECTATOR;
         } else {
-            source.sendFailure(Component.literal(tr("role_unknown")));
+            context.getSource().sendFailure(Messages.get(lang, Messages.MessageKey.UNKNOWN_ROLE));
             return 0;
         }
-        for (ServerPlayer player : targets) {
-            roles.put(player.getUUID(), newRole);
-            player.setGameMode(newRole == Role.SPECTATOR ? GameType.SPECTATOR : GameType.SURVIVAL);
-            send(player, tr(player, "role_set") + " " + roleName.toLowerCase(Locale.ROOT));
+
+        for (ServerPlayer target : targets) {
+            roleService.setRole(target, newRole);
+            if (context.getSource().getEntity() == null || context.getSource().getEntity() != target) {
+                LanguageService.Language targetLang = languageService.getLanguage(target);
+                target.sendSystemMessage(Messages.get(targetLang, Messages.MessageKey.ROLE_SET_BY_ADMIN, roleName));
+            }
         }
-        source.sendSuccess(() -> Component.literal("Updated " + targets.size() + " player(s) role to " + roleName), false);
+
+        if (targets.size() == 1) {
+            context.getSource().sendSuccess(() -> Messages.get(lang, Messages.MessageKey.ROLE_SET_SINGLE, roleName, targets.get(0).getName().getString()), false);
+        } else {
+            context.getSource().sendSuccess(() -> Messages.get(lang, Messages.MessageKey.ROLE_SET_MULTIPLE, roleName, targets.size()), false);
+        }
         return targets.size();
     }
 
-    private void stopInternal(boolean clearInventories) {
+    private void stopGame(boolean clearInventories) {
+        isCountingDown = false;
+        countdownPositions.clear();
+        timerService.updateState(GameState.IDLE);
+        timerService.cancel();
+        swapService.stop();
+        teleportService.cancel();
+        livesService.clear();
+        if (server != null) {
+            scoreboardService.clear(server.getScoreboard(), server.getPlayerList().getPlayers());
+            getWorldService().setWorldStateAfterGame();
+            getWorldService().resetBorder();
+
+            for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+                if (clearInventories) {
+                    clearInventory(player);
+                }
+                player.setRespawnPosition(null, false);
+            }
+        }
         state = GameState.IDLE;
         targetItem = null;
-        countdownLeft = 0;
-        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-            roles.put(player.getUUID(), Role.PLAYER);
-            player.setGameMode(GameType.SURVIVAL);
-            if (clearInventories) clearInventory(player);
-            ServerLevel overworld = server.overworld();
-            BlockPos spawn = overworld.getSharedSpawnPos();
-            player.teleportTo(overworld, spawn.getX() + 0.5, spawn.getY(), spawn.getZ() + 0.5, player.getYRot(), player.getXRot());
-        }
-        lives.clear();
+        gameInfoService.hide();
     }
 
-    private void prepareWorldStateForLoading() {
-        for (ServerLevel level : server.getAllLevels()) {
-            level.getGameRules().getRule(net.minecraft.world.level.GameRules.RULE_DAYLIGHT).set(false, server);
-            level.getGameRules().getRule(net.minecraft.world.level.GameRules.RULE_WEATHER_CYCLE).set(false, server);
-            try {
-                level.setDayTime(0L);
-            } catch (Exception ignored) {
+    private void startCountdown() {
+        isCountingDown = true;
+        countdownSecondsLeft = COUNTDOWN_SECONDS;
+        lastCountdownTick = System.currentTimeMillis();
+        countdownPositions.clear();
+        if (server != null) {
+            for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+                if (roleService.getRole(player) == Role.PLAYER) {
+                    countdownPositions.put(player.getUUID(), player.blockPosition());
+                }
             }
         }
     }
 
-    private void checkLastPlayerStanding() {
-        List<ServerPlayer> alive = server.getPlayerList().getPlayers().stream()
-                .filter(p -> roleOf(p) == Role.PLAYER)
-                .filter(p -> lives.getOrDefault(p.getUUID(), 0) > 0)
+    public void onServerTick() {
+        if (server == null) return;
+
+        long now = System.currentTimeMillis();
+        teleportService.tickInvulnerability(server);
+
+        if (isCountingDown) {
+            if (now - lastCountdownTick >= 1000) {
+                lastCountdownTick = now;
+                if (countdownSecondsLeft <= 0) {
+                    isCountingDown = false;
+                    startGame();
+                } else {
+                    broadcast(Messages.MessageKey.START_IN_SECONDS, countdownSecondsLeft);
+                    countdownSecondsLeft--;
+                }
+            }
+        }
+
+        if (state == GameState.ACTIVE) {
+            timerService.tick(server.getScoreboard(), server.getPlayerList().getPlayers());
+            swapService.tick();
+
+            if (server.getTickCount() % 20 == 0) {
+                checkWinConditions();
+            }
+        }
+    }
+
+    private void startGame() {
+        if (server != null) {
+            for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+                LanguageService.Language playerLang = languageService.getLanguage(player);
+                player.sendSystemMessage(Component.empty()
+                        .append(Messages.get(playerLang, Messages.MessageKey.START_GOOD_LUCK))
+                        .append(formatItem(targetItem).withStyle(ChatFormatting.AQUA)));
+            }
+            LanguageService.Language defaultLang = languageService.getDefaultLanguage();
+            server.sendSystemMessage(Component.empty()
+                    .append(Messages.get(defaultLang, Messages.MessageKey.START_GOOD_LUCK))
+                    .append(formatItem(targetItem).withStyle(ChatFormatting.AQUA)));
+        }
+        state = GameState.ACTIVE;
+        long gameStartTime = System.currentTimeMillis();
+        timerService.start(gameStartTime, state);
+        swapService.start(gameStartTime);
+    }
+
+    private void checkWinConditions() {
+        if (targetItem == null) return;
+
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            if (winService.hasTargetItem(player, targetItem)) {
+                endGameWithWinner(player);
+                return;
+            }
+        }
+
+        List<ServerPlayer> alive = getPlayersWithLives();
+        if (alive.size() == 1) {
+            ServerPlayer winner = alive.get(0);
+            for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+                LanguageService.Language playerLang = languageService.getLanguage(player);
+                player.sendSystemMessage(Component.empty()
+                        .append(Messages.get(playerLang, Messages.MessageKey.LAST_PLAYER_STANDING))
+                        .append(Component.literal(winner.getName().getString()).withStyle(ChatFormatting.GREEN))
+                        .append(Messages.get(playerLang, Messages.MessageKey.WINS_ROUND)));
+            }
+            LanguageService.Language defaultLang = languageService.getDefaultLanguage();
+            server.sendSystemMessage(Component.empty()
+                    .append(Messages.get(defaultLang, Messages.MessageKey.LAST_PLAYER_STANDING))
+                    .append(Component.literal(winner.getName().getString()).withStyle(ChatFormatting.GREEN))
+                    .append(Messages.get(defaultLang, Messages.MessageKey.WINS_ROUND)));
+            endGameWithWinner(winner);
+        }
+    }
+
+    private void endGameWithWinner(ServerPlayer winner) {
+        if (server != null) {
+            winCountService.addWin(winner);
+            winCountService.updateTabListForAll();
+            for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+                LanguageService.Language playerLang = languageService.getLanguage(player);
+                player.sendSystemMessage(Component.empty()
+                        .append(Messages.get(playerLang, Messages.MessageKey.PLAYER_WON))
+                        .append(Component.literal(winner.getName().getString()).withStyle(ChatFormatting.GREEN))
+                        .append(Messages.get(playerLang, Messages.MessageKey.OBTAINED_FIRST))
+                        .append(formatItem(targetItem).withStyle(ChatFormatting.AQUA))
+                        .append(Messages.get(playerLang, Messages.MessageKey.AND_WON)));
+            }
+            LanguageService.Language defaultLang = languageService.getDefaultLanguage();
+            server.sendSystemMessage(Component.empty()
+                    .append(Messages.get(defaultLang, Messages.MessageKey.PLAYER_WON))
+                    .append(Component.literal(winner.getName().getString()).withStyle(ChatFormatting.GREEN))
+                    .append(Messages.get(defaultLang, Messages.MessageKey.OBTAINED_FIRST))
+                    .append(formatItem(targetItem).withStyle(ChatFormatting.AQUA))
+                    .append(Messages.get(defaultLang, Messages.MessageKey.AND_WON)));
+        }
+        resetPlayersAfterGame();
+        stopGame(false);
+        playSoundForAll(SoundEvents.WITHER_DEATH, 1.0f, 1.0f);
+    }
+
+    private List<ServerPlayer> getPlayersWithLives() {
+        if (server == null) {
+            return new ArrayList<>();
+        }
+        return server.getPlayerList().getPlayers().stream()
+                .filter(player -> roleService.getRole(player) == Role.PLAYER && livesService.hasLives(player))
                 .collect(Collectors.toList());
-        if (state == GameState.ACTIVE && alive.size() == 1) {
-            endWithWinner(alive.get(0), false);
+    }
+
+    public void onPlayerJoin(ServerPlayer player) {
+        gameInfoService.addPlayer(player);
+        if (state == GameState.ACTIVE || state == GameState.COUNTDOWN) {
+            scoreboardService.addViewer(server.getScoreboard(), player, livesService.getAllLives(), server.getPlayerList().getPlayers());
+        }
+        winCountService.updateTabListForAll();
+    }
+
+    public void onPlayerQuit(ServerPlayer player) {
+        gameInfoService.removePlayer(player);
+        if (server != null) {
+            scoreboardService.removePlayer(server.getScoreboard(), player);
         }
     }
 
-    private void endWithWinner(ServerPlayer winner, boolean withItem) {
-        wins.merge(winner.getUUID(), 1, Integer::sum);
-        String msg = withItem
-                ? tr("winner_item") + " " + winner.getName().getString() + " (" + formatItem(targetItem) + ")"
-                : tr("winner_last") + " " + winner.getName().getString();
-        broadcast(msg);
-        updateWinsTabAll();
-        playSoundAll(SoundEvents.WITHER_DEATH, 1.0f, 1.0f);
-        stopInternal(false);
-    }
+    public void onPlayerDeath(ServerPlayer player) {
+        if (state != GameState.ACTIVE) return;
+        if (roleService.getRole(player) != Role.PLAYER) return;
 
-    private void performSwap() {
-        List<ServerPlayer> active = server.getPlayerList().getPlayers().stream()
-                .filter(p -> roleOf(p) == Role.PLAYER)
-                .filter(p -> lives.getOrDefault(p.getUUID(), 0) > 0)
-                .collect(Collectors.toList());
-        if (active.size() < 2) return;
-        List<BlockPos> positions = active.stream().map(ServerPlayer::blockPosition).collect(Collectors.toList());
-        for (int i = 0; i < active.size(); i++) {
-            ServerPlayer player = active.get(i);
-            BlockPos dest = positions.get((i + 1) % positions.size());
-            player.teleportTo((ServerLevel) player.level(), dest.getX() + 0.5, dest.getY(), dest.getZ() + 0.5, player.getYRot(), player.getXRot());
+        int lives = livesService.decreaseLives(player);
+        scoreboardService.updateAllPlayersLives(server.getScoreboard(), livesService.getAllLives(), server.getPlayerList().getPlayers());
+
+        if (!livesService.hasLives(player)) {
+            roleService.setRole(player, Role.SPECTATOR);
+            LanguageService.Language lang = languageService.getLanguage(player);
+            player.sendSystemMessage(Messages.get(lang, Messages.MessageKey.NO_LIVES_LEFT));
+            broadcastToParticipants(Messages.get(lang, Messages.MessageKey.PLAYER_OUT, player.getName().getString()));
+        } else {
+            LanguageService.Language lang = languageService.getLanguage(player);
+            player.sendSystemMessage(Messages.get(lang, Messages.MessageKey.LIVES_REMAINING, lives, LivesService.getMaxLives()));
         }
-        broadcast(tr("swap_done"));
     }
 
-    private void scatterTeleport(ServerPlayer player) {
-        ServerLevel level = (ServerLevel) player.level();
-        int range = Math.max(1, SCATTER_MAX - SCATTER_MIN);
-        int x = SCATTER_MIN + player.getRandom().nextInt(range);
-        int z = SCATTER_MIN + player.getRandom().nextInt(range);
-        if (player.getRandom().nextBoolean()) x = -x;
-        if (player.getRandom().nextBoolean()) z = -z;
-        int y = level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
-        player.teleportTo(level, x + 0.5, y + 1, z + 0.5, player.getYRot(), player.getXRot());
-    }
-
-    private Item pickRandomItem() {
-        List<Item> pool = BuiltInRegistries.ITEM.stream()
-                .filter(item -> !item.equals(net.minecraft.world.item.Items.AIR))
-                .filter(this::isAllowed)
-                .collect(Collectors.toCollection(ArrayList::new));
-        if (pool.isEmpty()) return null;
-        pool.sort(Comparator.comparing(item -> BuiltInRegistries.ITEM.getKey(item).toString()));
-        return pool.get((int) (System.nanoTime() % pool.size()));
-    }
-
-    private boolean isAllowed(Item item) {
-        String key = BuiltInRegistries.ITEM.getKey(item).toString().toLowerCase(Locale.ROOT);
-        if (bannedExact.contains(key)) return false;
-        for (String regex : bannedRegex) {
-            if (key.matches(regex)) return false;
+    public void onPotentialTargetItemInteraction(ServerPlayer player, Item item) {
+        if (state != GameState.ACTIVE) return;
+        if (targetItem != null && item == targetItem) {
+            server.execute(() -> {
+                 if (winService.hasTargetItem(player, targetItem)) {
+                     endGameWithWinner(player);
+                 }
+            });
         }
-        return true;
     }
 
-    private boolean hasTargetItem(ServerPlayer player) {
-        if (targetItem == null) return false;
-        for (ItemStack stack : player.getInventory().items) {
-            if (!stack.isEmpty() && stack.is(targetItem)) return true;
+    public boolean canBreakBlock(ServerPlayer player) {
+        return state != GameState.COUNTDOWN || roleService.getRole(player) != Role.PLAYER;
+    }
+
+    public boolean shouldAllowDamage(ServerPlayer player) {
+        return !player.isInvulnerable()
+                && (state != GameState.COUNTDOWN || roleService.getRole(player) != Role.PLAYER);
+    }
+
+    public void onPlayerTick(ServerPlayer player) {
+        if (state != GameState.COUNTDOWN || roleService.getRole(player) != Role.PLAYER || !isCountingDown) {
+            return;
         }
-        return false;
+        BlockPos stored = countdownPositions.get(player.getUUID());
+        if (stored == null) {
+            countdownPositions.put(player.getUUID(), player.blockPosition());
+            return;
+        }
+        BlockPos current = player.blockPosition();
+        if (!current.equals(stored)) {
+            player.teleportTo((ServerLevel) player.level(), stored.getX() + 0.5, stored.getY() + 0.0, stored.getZ() + 0.5, java.util.Set.of(), player.getYRot(), player.getXRot(), false);
+        }
     }
 
-    private Role roleOf(ServerPlayer player) {
-        return roles.getOrDefault(player.getUUID(), Role.PLAYER);
+    public void onServerStopped() {
+        isCountingDown = false;
+        countdownPositions.clear();
+        timerService.cancel();
+        swapService.stop();
+        teleportService.cancel();
+        winCountService.save();
+        server = null;
+    }
+
+    private LanguageService.Language getLanguage(CommandSourceStack source) {
+        if (source.getEntity() instanceof ServerPlayer player) {
+            return languageService.getLanguage(player);
+        }
+        return languageService.getDefaultLanguage();
+    }
+
+    private void broadcast(Messages.MessageKey key, Object... args) {
+        if (server == null) return;
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            LanguageService.Language lang = languageService.getLanguage(player);
+            player.sendSystemMessage(Messages.get(lang, key, args));
+        }
+        LanguageService.Language defaultLang = languageService.getDefaultLanguage();
+        server.sendSystemMessage(Messages.get(defaultLang, key, args));
+    }
+
+    private void broadcastToParticipants(Component component) {
+        if (server == null) return;
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            if (roleService.getRole(player) == Role.PLAYER) {
+                player.sendSystemMessage(component);
+            }
+        }
+    }
+
+    private List<ServerPlayer> getActiveParticipants() {
+        return getPlayersWithLives();
+    }
+
+    private MutableComponent formatItem(Item item) {
+        if (item == null) return Component.literal("?");
+        return Component.translatable(item.getDescriptionId());
+    }
+
+    private void playSoundForAll(net.minecraft.sounds.SoundEvent sound, float volume, float pitch) {
+        if (server == null) return;
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            player.connection.send(new ClientboundSoundPacket(
+                    BuiltInRegistries.SOUND_EVENT.wrapAsHolder(sound), SoundSource.MASTER,
+                    player.getX(), player.getY(), player.getZ(),
+                    volume, pitch, player.getRandom().nextLong()));
+        }
     }
 
     private void clearInventory(ServerPlayer player) {
         player.getInventory().clearContent();
+        player.setItemSlot(EquipmentSlot.HEAD, ItemStack.EMPTY);
+        player.setItemSlot(EquipmentSlot.CHEST, ItemStack.EMPTY);
+        player.setItemSlot(EquipmentSlot.LEGS, ItemStack.EMPTY);
+        player.setItemSlot(EquipmentSlot.FEET, ItemStack.EMPTY);
+        player.setItemSlot(EquipmentSlot.OFFHAND, ItemStack.EMPTY);
     }
 
-    private void playSoundAll(net.minecraft.sounds.SoundEvent event, float volume, float pitch) {
+    private void resetPlayersAfterGame() {
+        if (server == null) return;
+        BlockPos defaultSpawn = server.overworld().getLevelData().getRespawnData().pos();
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-            player.playNotifySound(event, SoundSource.MASTER, volume, pitch);
+            if (roleService.getRole(player) != Role.PLAYER) {
+                roleService.setRole(player, Role.PLAYER);
+            }
+            clearInventory(player);
+            player.setRespawnPosition(null, false);
+            player.teleportTo(defaultSpawn.getX(), defaultSpawn.getY(), defaultSpawn.getZ());
+            LanguageService.Language lang = languageService.getLanguage(player);
+            player.sendSystemMessage(Messages.get(lang, Messages.MessageKey.RETURNING_TO_SPAWN));
         }
-    }
-
-    private void send(ServerPlayer player, String msg) {
-        player.sendSystemMessage(Component.literal(msg));
-    }
-
-    private void broadcast(String msg) {
-        Component message = Component.literal(msg);
-        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-            player.sendSystemMessage(message);
-        }
-        server.sendSystemMessage(message);
-    }
-
-    private String formatItem(Item item) {
-        if (item == null) return "?";
-        return Component.translatable(item.getDescriptionId()).getString();
-    }
-
-    private void initDefaultBans() {
-        bannedExact.add("minecraft:bedrock");
-        bannedExact.add("minecraft:barrier");
-        bannedExact.add("minecraft:command_block");
-        bannedExact.add("minecraft:repeating_command_block");
-        bannedExact.add("minecraft:chain_command_block");
-        bannedRegex.add(".*_spawn_egg");
-    }
-
-    private String tr(String key) {
-        return switch (key) {
-            case "already_running" -> "Игра уже запущена";
-            case "no_players" -> "Нет игроков с ролью player";
-            case "start_in" -> "Старт через";
-            case "start_good_luck" -> "Удачи! Ваша цель:";
-            case "target_item" -> "Нужно добыть:";
-            case "already_stopped" -> "Игра уже остановлена";
-            case "stopped" -> "Игра остановлена администратором";
-            case "status_idle" -> "Игра не запущена";
-            case "status_countdown" -> "Идет отсчет. Цель:";
-            case "status_active" -> "Игра активна. Цель:";
-            case "game_not_active" -> "Игра неактивна";
-            case "item_skipped" -> "Предмет пропущен. Новая цель:";
-            case "lang_unknown" -> "Неизвестный язык";
-            case "role_unknown" -> "Неизвестная роль";
-            case "winner_item" -> "Победитель раунда:";
-            case "winner_last" -> "Последний выживший:";
-            case "swap_done" -> "Свап позиций выполнен";
-            default -> key;
-        };
-    }
-
-    private String tr(ServerPlayer player, String key) {
-        String lang = langs.getOrDefault(player.getUUID(), "ru");
-        if ("en".equals(lang)) {
-            return switch (key) {
-                case "welcome" -> "LootRush loaded.";
-                case "no_lives" -> "No lives left. You are now spectator.";
-                case "lives_left" -> "Lives left:";
-                case "lang_set" -> "Language set to";
-                case "role_set" -> "Your role is now";
-                default -> tr(key);
-            };
-        }
-        if ("ua".equals(lang)) {
-            return switch (key) {
-                case "welcome" -> "LootRush завантажено.";
-                case "no_lives" -> "Життя закінчилися. Ви тепер спостерігач.";
-                case "lives_left" -> "Залишилось життів:";
-                case "lang_set" -> "Мову змінено на";
-                case "role_set" -> "Ваша роль тепер";
-                default -> tr(key);
-            };
-        }
-        return switch (key) {
-            case "welcome" -> "LootRush загружен.";
-            case "no_lives" -> "Жизни закончились. Вы теперь наблюдатель.";
-            case "lives_left" -> "Осталось жизней:";
-            case "lang_set" -> "Язык изменен на";
-            case "role_set" -> "Ваша роль теперь";
-            default -> tr(key);
-        };
-    }
-
-    private void updateWinsTab(ServerPlayer player) {
-        List<Map.Entry<UUID, Integer>> top = wins.entrySet().stream()
-                .sorted(Map.Entry.<UUID, Integer>comparingByValue().reversed())
-                .limit(5)
-                .toList();
-        Component header = Component.literal("Loot Rush").withStyle(ChatFormatting.GOLD);
-        if (top.isEmpty()) {
-            player.connection.send(new net.minecraft.network.protocol.game.ClientboundTabListPacket(
-                    header,
-                    Component.literal("Побед пока нет").withStyle(ChatFormatting.GRAY)
-            ));
-            return;
-        }
-        Component footer = Component.literal("=== Победители ===").withStyle(ChatFormatting.YELLOW);
-        int pos = 1;
-        for (Map.Entry<UUID, Integer> e : top) {
-            String name = e.getKey().toString().substring(0, 8);
-            ServerPlayer online = server.getPlayerList().getPlayer(e.getKey());
-            if (online != null) name = online.getName().getString();
-            footer = footer.append(Component.literal("\n" + pos + ". " + name + " - " + e.getValue()).withStyle(ChatFormatting.WHITE));
-            pos++;
-        }
-        player.connection.send(new net.minecraft.network.protocol.game.ClientboundTabListPacket(header, footer));
-    }
-
-    private void updateWinsTabAll() {
-        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-            updateWinsTab(player);
-        }
-    }
-
-    private enum GameState {
-        IDLE,
-        COUNTDOWN,
-        ACTIVE
-    }
-
-    private enum Role {
-        PLAYER,
-        SPECTATOR
     }
 }

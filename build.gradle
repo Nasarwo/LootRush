@@ -2,7 +2,7 @@ plugins {
 	id "java"
 }
 
-version = "1.5"
+version = "1.6"
 group = "net.dagger.randomitemminigame"
 
 base.archivesName = "plugin"
@@ -11,29 +11,22 @@ def toolsDir = layout.projectDirectory.dir("build/tools")
 def runDir = layout.projectDirectory.dir("run")
 def pluginsDir = runDir.dir("plugins")
 def paperJar = runDir.file("paper.jar")
-def paperVersion = "26.1.2"
+def paperVersion = "26.2"
 
 def resolvePaperDownloadUrl = {
-	def candidates = [
-		"https://api.papermc.io/v2/projects/paper/versions/${paperVersion}",
-		"https://fill.papermc.io/v3/projects/paper/versions/${paperVersion}"
-	]
-	Exception lastError = null
-	for (def apiUrl : candidates) {
-		try {
-			def versionInfo = new groovy.json.JsonSlurper().parse(new URL(apiUrl))
-			def builds = versionInfo?.builds
-			if (builds instanceof List && !builds.isEmpty()) {
-				def build = builds[-1]
-				return "https://api.papermc.io/v2/projects/paper/versions/${paperVersion}/builds/${build}/downloads/paper-${paperVersion}-${build}.jar"
-			}
-		} catch (Exception e) {
-			lastError = e
+	def apiUrl = "https://fill.papermc.io/v3/projects/paper/versions/${paperVersion}/builds/latest"
+	try {
+		def buildInfo = new groovy.json.JsonSlurper().parse(new URI(apiUrl).toURL())
+		def downloadUrl = buildInfo?.downloads?.get("server:default")?.url
+		if (!downloadUrl) {
+			throw new GradleException("Paper Fill API did not return a default server download")
 		}
+		return downloadUrl.toString()
+	} catch (Exception e) {
+		throw new GradleException("Could not resolve Paper download URL for version ${paperVersion}. " +
+				"If Paper changed API endpoints, download paper.jar manually into run/paper.jar. " +
+				"Reason: ${e.message}", e)
 	}
-	throw new GradleException("Could not resolve Paper download URL for version ${paperVersion}. " +
-			"If Paper changed API endpoints, download paper.jar manually into run/paper.jar. " +
-			"Last error: ${lastError?.message ?: 'unknown'}")
 }
 
 repositories {
@@ -45,8 +38,8 @@ repositories {
 }
 
 dependencies {
-	compileOnly("io.papermc.paper:paper-api:26.1.2.build.+")
-	testImplementation("io.papermc.paper:paper-api:26.1.2.build.+")
+	compileOnly("io.papermc.paper:paper-api:26.2.build.+")
+	testImplementation("io.papermc.paper:paper-api:26.2.build.+")
 	testImplementation(platform("org.junit:junit-bom:5.12.2"))
 	testImplementation("org.junit.jupiter:junit-jupiter")
 	testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.12.2")
@@ -61,6 +54,10 @@ java {
 	sourceCompatibility = javaVersion
 	targetCompatibility = javaVersion
 	toolchain.languageVersion = JavaLanguageVersion.of(javaVersion.toString())
+}
+
+def javaLauncher = javaToolchains.launcherFor {
+	languageVersion = JavaLanguageVersion.of(javaVersion.toString())
 }
 
 tasks.withType(JavaCompile).configureEach {
@@ -130,7 +127,7 @@ tasks.register('buildPaper', Exec) {
 	dependsOn tasks.downloadPaper
 
 	workingDir = runDir.asFile
-	commandLine = ["java", "-jar", paperJar.asFile.absolutePath, "--rev", paperVersion]
+	commandLine = [javaLauncher.get().executablePath.asFile.absolutePath, "-jar", paperJar.asFile.absolutePath, "--rev", paperVersion]
 	onlyIf { !paperJar.asFile.exists() }
 }
 
@@ -147,9 +144,10 @@ tasks.register('runPaperServer', Exec) {
 	group 'paper'
 	dependsOn tasks.build
 	dependsOn tasks.copyPlugin
+	dependsOn tasks.downloadPaper
 
 	workingDir = file("run")
-	commandLine = ["java", "-jar", paperJar] as List<String>
+	commandLine = [javaLauncher.get().executablePath.asFile.absolutePath, "-jar", paperJar.asFile.absolutePath]
 }
 
 processResources {

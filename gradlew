@@ -114,6 +114,22 @@ esac
 
 CLASSPATH=$APP_HOME/gradle/wrapper/gradle-wrapper.jar
 
+# Linux desktop installations commonly keep IDE-managed JDKs outside PATH.
+# Prefer a Java 25 installation when neither JAVA_HOME nor `java` is available.
+if [ -z "$JAVA_HOME" ] && ! command -v java >/dev/null 2>&1 ; then
+    for java_home_candidate in "$HOME"/.jdks/*25* /usr/lib/jvm/*25* ; do
+        if [ -x "$java_home_candidate/bin/java" ] ; then
+            JAVA_HOME=$java_home_candidate
+            break
+        fi
+    done
+fi
+
+if [ -n "$JAVA_HOME" ] ; then
+    PATH=$JAVA_HOME/bin:$PATH
+    export JAVA_HOME PATH
+fi
+
 
 # Determine the Java command to use to start the JVM.
 if [ -n "$JAVA_HOME" ] ; then

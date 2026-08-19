@@ -1,0 +1,6 @@
+# POSIX Gradle wrappers must keep LF line endings to run on Linux and macOS.
+gradlew text eol=lf
+mod/**/gradlew text eol=lf
+
+# Windows command wrappers require CRLF line endings.
+*.bat text eol=crlf

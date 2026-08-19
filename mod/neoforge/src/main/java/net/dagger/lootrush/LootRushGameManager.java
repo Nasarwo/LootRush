@@ -41,6 +41,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 public class LootRushGameManager {
@@ -51,6 +52,7 @@ public class LootRushGameManager {
     private final TeleportService teleportService;
     private final SwapService swapService;
     private final ItemService itemService;
+    private final Consumer<List<String>> banlistSaver;
     private final LivesService livesService;
     private final ScoreboardService scoreboardService;
     private final TimerService timerService;
@@ -68,10 +70,12 @@ public class LootRushGameManager {
     private long lastCountdownTick = 0;
     private final Map<UUID, BlockPos> countdownPositions = new HashMap<>();
 
-    public LootRushGameManager(List<String> bannedItems, int swapIntervalSeconds, int scatterMinCoord, int scatterMaxCoord) {
+    public LootRushGameManager(List<String> bannedItems, int swapIntervalSeconds, int scatterMinCoord, int scatterMaxCoord,
+                               Consumer<List<String>> banlistSaver) {
         this.languageService = new LanguageService();
         this.roleService = new RoleService(languageService);
         this.itemService = new ItemService(bannedItems);
+        this.banlistSaver = banlistSaver;
         this.livesService = new LivesService();
         this.scoreboardService = new ScoreboardService(languageService);
         this.timerService = new TimerService(scoreboardService);
@@ -119,6 +123,16 @@ public class LootRushGameManager {
                 .then(Commands.literal("status").executes(this::handleStatus))
                 .then(Commands.literal("skip").executes(this::handleSkip))
                 .then(Commands.literal("debug").executes(this::handleDebug))
+                .then(Commands.literal("banlist")
+                        .executes(this::handleBanlist)
+                        .then(Commands.literal("add")
+                                .executes(this::handleBanlistUsage)
+                                .then(Commands.argument("entry", StringArgumentType.word())
+                                        .executes(this::handleBanlistAdd)))
+                        .then(Commands.literal("remove")
+                                .executes(this::handleBanlistUsage)
+                                .then(Commands.argument("entry", StringArgumentType.word())
+                                        .executes(this::handleBanlistRemove))))
                 .then(Commands.literal("lang")
                         .executes(this::handleLangUsage)
                         .then(Commands.argument("language", StringArgumentType.word())
@@ -364,6 +378,55 @@ public class LootRushGameManager {
         LanguageService.Language lang = getLanguage(context.getSource());
         context.getSource().sendFailure(Messages.get(lang, Messages.MessageKey.LANG_USAGE));
         return 0;
+    }
+
+    private int handleBanlist(CommandContext<CommandSourceStack> context) {
+        LanguageService.Language lang = getLanguage(context.getSource());
+        List<String> bannedItems = itemService.getBannedItems();
+        if (bannedItems.isEmpty()) {
+            context.getSource().sendSuccess(() -> Messages.get(lang, Messages.MessageKey.BANLIST_EMPTY), false);
+            return 1;
+        }
+
+        context.getSource().sendSuccess(() -> Messages.get(lang, Messages.MessageKey.BANLIST_HEADER), false);
+        for (String entry : bannedItems) {
+            context.getSource().sendSuccess(() -> Messages.get(lang, Messages.MessageKey.BANLIST_ENTRY, entry), false);
+        }
+        return bannedItems.size();
+    }
+
+    private int handleBanlistUsage(CommandContext<CommandSourceStack> context) {
+        LanguageService.Language lang = getLanguage(context.getSource());
+        context.getSource().sendFailure(Messages.get(lang, Messages.MessageKey.BANLIST_USAGE));
+        return 0;
+    }
+
+    private int handleBanlistAdd(CommandContext<CommandSourceStack> context) {
+        String entry = StringArgumentType.getString(context, "entry");
+        LanguageService.Language lang = getLanguage(context.getSource());
+        if (!itemService.addBannedItem(entry)) {
+            context.getSource().sendFailure(Messages.get(lang, Messages.MessageKey.BANLIST_ADD_FAILED, entry));
+            return 0;
+        }
+
+        banlistSaver.accept(itemService.getBannedItems());
+        context.getSource().sendSuccess(() -> Messages.get(lang, Messages.MessageKey.BANLIST_ADDED,
+                ItemService.normalizeEntry(entry)), false);
+        return 1;
+    }
+
+    private int handleBanlistRemove(CommandContext<CommandSourceStack> context) {
+        String entry = StringArgumentType.getString(context, "entry");
+        LanguageService.Language lang = getLanguage(context.getSource());
+        if (!itemService.removeBannedItem(entry)) {
+            context.getSource().sendFailure(Messages.get(lang, Messages.MessageKey.BANLIST_REMOVE_FAILED, entry));
+            return 0;
+        }
+
+        banlistSaver.accept(itemService.getBannedItems());
+        context.getSource().sendSuccess(() -> Messages.get(lang, Messages.MessageKey.BANLIST_REMOVED,
+                ItemService.normalizeEntry(entry)), false);
+        return 1;
     }
 
     private int handleRoleUsage(CommandContext<CommandSourceStack> context) {

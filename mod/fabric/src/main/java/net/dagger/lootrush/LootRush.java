@@ -2,7 +2,7 @@ package net.dagger.lootrush;
 
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
-import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
@@ -21,9 +21,12 @@ public class LootRush implements ModInitializer {
 	public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
 	private LootRushGameManager gameManager;
 	private MinecraftServer server;
+	private Config config;
 
 	@Override
 	public void onInitialize() {
+		config = Config.load();
+
 		ServerLifecycleEvents.SERVER_STARTING.register(server -> {
 			this.server = server;
 			initGameManager();
@@ -45,6 +48,9 @@ public class LootRush implements ModInitializer {
 		ServerTickEvents.END_SERVER_TICK.register(server -> {
 			if (gameManager != null) {
 				gameManager.onServerTick();
+				for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+					gameManager.onPlayerTick(player);
+				}
 			}
 		});
 
@@ -60,11 +66,14 @@ public class LootRush implements ModInitializer {
 			}
 		});
 
-		ServerPlayerEvents.COPY_FROM.register((oldPlayer, newPlayer, alive) -> {
-			if (gameManager != null) {
-				gameManager.onPlayerRespawn(oldPlayer, newPlayer, alive);
+		ServerLivingEntityEvents.AFTER_DEATH.register((entity, damageSource) -> {
+			if (entity instanceof ServerPlayer player && gameManager != null) {
+				gameManager.onPlayerDeath(player);
 			}
 		});
+
+		ServerLivingEntityEvents.ALLOW_DAMAGE.register((entity, damageSource, amount) ->
+				!(entity instanceof ServerPlayer player) || gameManager == null || gameManager.shouldAllowDamage(player));
 
 		UseItemCallback.EVENT.register((player, world, hand) -> {
 			if (!(player instanceof ServerPlayer serverPlayer) || gameManager == null) {
@@ -87,6 +96,14 @@ public class LootRush implements ModInitializer {
 		if (gameManager != null) {
 			return;
 		}
-		gameManager = new LootRushGameManager(server);
+		gameManager = new LootRushGameManager(
+				config.bannedItems,
+				config.swapIntervalSeconds,
+				config.scatterMinCoord,
+				config.scatterMaxCoord,
+				config::setBannedItems);
+		if (server != null) {
+			gameManager.setServer(server);
+		}
 	}
 }

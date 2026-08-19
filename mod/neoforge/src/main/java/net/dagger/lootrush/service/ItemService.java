@@ -15,38 +15,103 @@ import java.util.stream.StreamSupport;
 
 public class ItemService {
     private static final Logger LOGGER = LogUtils.getLogger();
-    private final List<Item> itemPool;
+    private final Set<Item> bannedItems = new HashSet<>();
+    private final List<Pattern> bannedPatterns = new ArrayList<>();
+    private final List<String> bannedItemsRaw = new ArrayList<>();
+    private List<Item> itemPool;
     private final Random random = new Random();
 
     public ItemService(List<String> bannedItems) {
-        Set<Item> bannedMaterials = new HashSet<>();
-        List<Pattern> bannedPatterns = new ArrayList<>();
-
         for (String item : bannedItems) {
-            if (item.startsWith("REGEX:")) {
-                try {
-                    bannedPatterns.add(Pattern.compile(item.substring(6)));
-                } catch (Exception e) {
-                    LOGGER.warn("Invalid regex pattern in banned-items: " + item);
-                }
-            } else {
-                try {
-                    Identifier id = Identifier.parse(item.toLowerCase(Locale.ROOT));
-                    Item material = BuiltInRegistries.ITEM.get(id)
-                            .map(Holder.Reference::value)
-                            .orElse(Items.AIR);
-                    if (material != Items.AIR) {
-                        bannedMaterials.add(material);
-                    }
-                } catch (Exception e) {
-                    LOGGER.warn("Invalid item name in banned-items: " + item);
-                }
-            }
+            addBannedItemInternal(item);
+        }
+        rebuildPool();
+    }
+
+    public synchronized boolean addBannedItem(String item) {
+        if (!addBannedItemInternal(item)) {
+            return false;
+        }
+        rebuildPool();
+        return true;
+    }
+
+    public synchronized boolean removeBannedItem(String item) {
+        if (item == null || item.isBlank()) {
+            return false;
         }
 
+        String normalized = normalizeEntry(item);
+        if (!bannedItemsRaw.remove(normalized)) {
+            return false;
+        }
+
+        if (normalized.startsWith("REGEX:")) {
+            String regex = normalized.substring(6);
+            bannedPatterns.removeIf(pattern -> pattern.pattern().equals(regex));
+        } else {
+            findItem(normalized).ifPresent(bannedItems::remove);
+        }
+        rebuildPool();
+        return true;
+    }
+
+    public synchronized List<String> getBannedItems() {
+        return new ArrayList<>(bannedItemsRaw);
+    }
+
+    public static String normalizeEntry(String raw) {
+        String trimmed = raw.trim();
+        if (trimmed.regionMatches(true, 0, "REGEX:", 0, 6)) {
+            return "REGEX:" + trimmed.substring(6);
+        }
+        return trimmed.toLowerCase(Locale.ROOT);
+    }
+
+    private boolean addBannedItemInternal(String item) {
+        if (item == null || item.isBlank()) {
+            return false;
+        }
+
+        String normalized = normalizeEntry(item);
+        if (bannedItemsRaw.contains(normalized)) {
+            return false;
+        }
+
+        if (normalized.startsWith("REGEX:")) {
+            try {
+                bannedPatterns.add(Pattern.compile(normalized.substring(6)));
+            } catch (Exception exception) {
+                LOGGER.warn("Invalid regex pattern in banned-items: {}", normalized);
+                return false;
+            }
+        } else {
+            Optional<Item> resolvedItem = findItem(normalized);
+            if (resolvedItem.isEmpty()) {
+                LOGGER.warn("Invalid item name in banned-items: {}", normalized);
+                return false;
+            }
+            bannedItems.add(resolvedItem.get());
+        }
+
+        bannedItemsRaw.add(normalized);
+        return true;
+    }
+
+    private Optional<Item> findItem(String idText) {
+        try {
+            Identifier id = Identifier.parse(idText);
+            return BuiltInRegistries.ITEM.get(id).map(Holder.Reference::value)
+                    .filter(item -> item != Items.AIR);
+        } catch (Exception exception) {
+            return Optional.empty();
+        }
+    }
+
+    private synchronized void rebuildPool() {
         this.itemPool = StreamSupport.stream(BuiltInRegistries.ITEM.spliterator(), false)
-                .filter(item -> isSurvivalObtainable(item, bannedMaterials, bannedPatterns))
-                .collect(Collectors.toList());
+                .filter(this::isSurvivalObtainable)
+                .collect(Collectors.toUnmodifiableList());
 
         LOGGER.info("Item pool size: " + itemPool.size());
     }
@@ -66,12 +131,12 @@ public class ItemService {
         return itemPool.size();
     }
 
-    private boolean isSurvivalObtainable(Item item, Set<Item> bannedMaterials, List<Pattern> bannedPatterns) {
+    private boolean isSurvivalObtainable(Item item) {
         if (item == Items.AIR) {
             return false;
         }
 
-        if (bannedMaterials.contains(item)) {
+        if (bannedItems.contains(item)) {
             return false;
         }
 

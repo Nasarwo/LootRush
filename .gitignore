@@ -1,58 +1,53 @@
-# Gradle
+# Gradle and Java build output
 .gradle/
+**/.gradle/
 build/
+**/build/
 bin/
-!**/src/main/**/build/
-!**/src/test/**/build/
+**/bin/
+out/
+**/out/
+classes/
+*.class
 
-# IntelliJ IDEA
+# IDEs
 .idea/
-*.iws
+**/.idea/
+.vscode/
+**/.vscode/
 *.iml
 *.ipr
-out/
-!**/src/main/**/out/
-!**/src/test/**/out/
-
-# Eclipse
+*.iws
 .classpath
 .project
 .settings/
-bin/
+*.launch
 
-# VS Code
-.vscode/
-
-# Minecraft Server
+# Minecraft development servers, worlds, downloads, and caches
 run/
-!run/plugins/
-run/plugins/*.jar
-!run/plugins/plugin.jar
-mod/neoforge/run/
-mod/neoforge/build/
-mod/neoforge/bin/
-mod/neoforge/out/
-mod/neoforge/logs/
-EDUC.md
-
-# Logs
-*.log
+**/run/
 logs/
+**/logs/
+cache/
+versions/
+libraries/
+downloads/
 
-# OS
-.DS_Store
-Thumbs.db
+# JVM crash reports and profiler dumps
+hs_err_pid*.log
+replay_pid*.log
+*.hprof
+*.jfr
 
-# Temporary files
+# Logs and temporary files
+*.log
+*.log.gz
 *.tmp
 *.bak
 *.swp
 *~
 
-# Compiled class files
-*.class
-
-# Package files
+# Archives and packaged artifacts
 *.jar
 *.war
 *.nar
@@ -60,8 +55,9 @@ Thumbs.db
 *.zip
 *.tar.gz
 *.rar
-
-# Exclude build output but keep source jars
-!build/libs/*-sources.jar
 !gradle/wrapper/gradle-wrapper.jar
 !**/gradle/wrapper/gradle-wrapper.jar
+
+# Operating-system files
+.DS_Store
+Thumbs.db

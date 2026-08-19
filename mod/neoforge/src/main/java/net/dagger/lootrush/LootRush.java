@@ -33,7 +33,8 @@ public class LootRush {
                 new java.util.ArrayList<>(Config.BANNED_ITEMS.get()),
                 Config.SWAP_INTERVAL_SECONDS.get(),
                 Config.SCATTER_MIN_COORD.get(),
-                Config.SCATTER_MAX_COORD.get()
+                Config.SCATTER_MAX_COORD.get(),
+                Config::setBannedItems
         );
         NeoForge.EVENT_BUS.register(gameManager);
         if (server != null) {

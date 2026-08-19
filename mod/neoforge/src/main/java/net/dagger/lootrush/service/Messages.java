@@ -42,8 +42,8 @@ public class Messages {
     }
 
     public enum MessageKey {
-        USAGE("/lootrush <start|stop|status|role|skip|debug|lang>", "/lootrush <start|stop|status|role|skip|debug|lang>", "/lootrush <start|stop|status|role|skip|debug|lang>", ChatFormatting.YELLOW),
-        UNKNOWN_SUBCOMMAND("Неизвестная подкоманда. Используйте: start, stop, status, role, skip, debug или lang.", "Unknown subcommand. Use: start, stop, status, role, skip, debug or lang.", "Невідома підкоманда. Використовуйте: start, stop, status, role, skip, debug або lang.", ChatFormatting.RED),
+        USAGE("/lootrush <start|stop|status|role|skip|debug|lang|banlist>", "/lootrush <start|stop|status|role|skip|debug|lang|banlist>", "/lootrush <start|stop|status|role|skip|debug|lang|banlist>", ChatFormatting.YELLOW),
+        UNKNOWN_SUBCOMMAND("Неизвестная подкоманда. Используйте: start, stop, status, role, skip, debug, lang или banlist.", "Unknown subcommand. Use: start, stop, status, role, skip, debug, lang or banlist.", "Невідома підкоманда. Використовуйте: start, stop, status, role, skip, debug, lang або banlist.", ChatFormatting.RED),
         GAME_ALREADY_RUNNING("Мини-игра уже запущена или идёт отсчёт.", "The minigame is already running or countdown is in progress.", "Міні-гру вже запущено або триває відлік.", ChatFormatting.RED),
         NO_PLAYERS("Нет игроков, участвующих в мини-игре. Используйте /lootrush role player.", "No players participating in the minigame. Use /lootrush role player.", "Немає гравців, які беруть участь у міні-грі. Використовуйте /lootrush role player.", ChatFormatting.RED),
         RANDOM_ITEM_HEADER("=== Случайный предмет ===", "=== Random Item ===", "=== Випадковий предмет ===", ChatFormatting.GOLD),
@@ -74,6 +74,14 @@ public class Messages {
         UNKNOWN_LANGUAGE("Неизвестный язык. Доступно: ru, en, ua.", "Unknown language. Available: ru, en, ua.", "Невідома мова. Доступно: ru, en, ua.", ChatFormatting.RED),
         LANGUAGE_SET("Язык изменён на %s.", "Language changed to %s.", "Мову змінено на %s.", ChatFormatting.GREEN),
         CURRENT_LANGUAGE("Текущий язык: %s", "Current language: %s", "Поточна мова: %s", ChatFormatting.AQUA),
+        BANLIST_USAGE("Использование: /lootrush banlist [add|remove] <item|REGEX:...>", "Usage: /lootrush banlist [add|remove] <item|REGEX:...>", "Використання: /lootrush banlist [add|remove] <item|REGEX:...>", ChatFormatting.YELLOW),
+        BANLIST_EMPTY("Список запрещённых предметов пуст.", "The ban list is empty.", "Список заборонених предметів порожній.", ChatFormatting.GRAY),
+        BANLIST_HEADER("=== Запрещённые предметы ===", "=== Banned items ===", "=== Заборонені предмети ===", ChatFormatting.GOLD),
+        BANLIST_ENTRY("- %s", "- %s", "- %s", ChatFormatting.YELLOW),
+        BANLIST_ADDED("Предмет добавлен в banlist: %s", "Item added to ban list: %s", "Предмет додано до списку заборонених: %s", ChatFormatting.GREEN),
+        BANLIST_REMOVED("Предмет удалён из banlist: %s", "Item removed from ban list: %s", "Предмет видалено зі списку заборонених: %s", ChatFormatting.GREEN),
+        BANLIST_ADD_FAILED("Не удалось добавить предмет в banlist: %s", "Could not add item to ban list: %s", "Не вдалося додати предмет до списку заборонених: %s", ChatFormatting.RED),
+        BANLIST_REMOVE_FAILED("Предмета нет в banlist: %s", "Item is not in the ban list: %s", "Предмета немає у списку заборонених: %s", ChatFormatting.RED),
         NOW_PARTICIPATING("Теперь вы участвуете в мини-игре.", "You are now participating in the minigame.", "Тепер ви берете участь у міні-грі.", ChatFormatting.GREEN),
         NOW_SPECTATOR("Вы перешли в режим наблюдателя.", "You switched to spectator mode.", "Ви перейшли в режим спостерігача.", ChatFormatting.AQUA),
         SPECTATING_ROUND("Вы наблюдаете за раундом как зритель.", "You are spectating the round as a viewer.", "Ви спостерігаєте за раундом як глядач.", ChatFormatting.GRAY),
