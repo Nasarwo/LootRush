@@ -40,7 +40,7 @@ WinService {
 
     public void removeTargetItemFromPlayers(Collection<? extends ServerPlayer> players, Item targetItem) {
         for (ServerPlayer player : players) {
-            player.getInventory().clearOrCountMatchingItems(stack -> stack.is(targetItem), -1, player.inventoryMenu.getCraftSlots());
+            player.getInventory().clearOrCountMatchingItems(stack -> stack.is(targetItem), false, -1, player.inventoryMenu.getCraftSlots());
             player.containerMenu.broadcastChanges();
         }
     }

@@ -5,11 +5,12 @@
 ## English
 
 A Minecraft mini-game where players compete to be the first to obtain a random item. LootRush is ready for Paper servers and NeoForge or Fabric modded servers.
-Current release line targets Minecraft 26.2 across all three platforms.
+Current release line targets Minecraft 26.3 across all three platforms.
 
 ### Main Features
 
 - **Random Item** - the system automatically selects an item from the pool of available items
+- **Item Vote** - before the round, players pick the target from 3 random items in a chest menu
 - **Role System** - support for player and spectator roles
 - **Lives System** - each player has 5 lives, loses one life upon death
 - **Random Teleportations** - players randomly swap positions every 5 minutes
@@ -21,9 +22,9 @@ Current release line targets Minecraft 26.2 across all three platforms.
 
 Download the LootRush JAR for your platform from Modrinth, CurseForge, or the project releases.
 
-- **Paper**: run Paper 26.2, then place the plugin JAR in the server's `plugins` folder.
-- **NeoForge**: install NeoForge 26.2.0.62, then place the NeoForge JAR in the instance or server's `mods` folder.
-- **Fabric**: install Fabric Loader 0.19.3 and Fabric API 0.158.0+26.2, then place the Fabric JAR in the instance or server's `mods` folder.
+- **Paper**: run Paper 26.3, then place the plugin JAR in the server's `plugins` folder.
+- **NeoForge**: install NeoForge 26.3.0.119, then place the NeoForge JAR in the instance or server's `mods` folder.
+- **Fabric**: install Fabric Loader 0.20.1 and Fabric API 0.169.4+26.3, then place the Fabric JAR in the instance or server's `mods` folder.
 
 Restart the server or game after installation.
 
@@ -46,12 +47,24 @@ scatter-min-coord: 10000
 # scatter-max-coord: Max coord for teleportation (default 100000)
 scatter-max-coord: 100000
 
+# vote-enabled: Players vote for the target in a chest menu before the round (default true).
+# false - the target is picked at random, as before.
+vote-enabled: true
+
+# vote-seconds: Vote duration in seconds, 5-300 (default 30). Ends early once everyone has voted.
+vote-seconds: 30
+
+# vote-options: Number of random items to offer, 2-5 (default 3)
+vote-options: 3
+
 banned-items:
   - BEDROCK
   - BARRIER
   - REGEX:.*_SPAWN_EGG
   # ... and others
 ```
+
+Upgrading from 1.6: an existing `config.yml` is not overwritten. To keep the 26.3 explorer maps out of the item pool, add `REGEX:^(?!FILLED_).*_MAP$` to `banned-items` or run `/lootrush banlist add REGEX:^(?!FILLED_).*_MAP$`.
 
 ### Mod Configuration (NeoForge)
 
@@ -63,6 +76,9 @@ Example:
 swap-interval-seconds = 300
 scatter-min-coord = 10000
 scatter-max-coord = 100000
+vote-enabled = true
+vote-seconds = 30
+vote-options = 3
 
 banned-items = [
   "minecraft:bedrock",
@@ -80,15 +96,20 @@ Fabric generates `config/lootrush.json` with the same options and banned-item li
   "swap-interval-seconds": 300,
   "scatter-min-coord": 10000,
   "scatter-max-coord": 100000,
+  "vote-enabled": true,
+  "vote-seconds": 30,
+  "vote-options": 3,
   "banned-items": ["minecraft:bedrock", "minecraft:barrier", "REGEX:.*_spawn_egg"]
 }
 ```
 
+Upgrading the mods from 1.6: existing `lootrush-common.toml` and `lootrush.json` files are kept as they are. To keep the 26.3 explorer maps out of the item pool, add `REGEX:^minecraft:(?!filled_).*_map$` to `banned-items` or run `/lootrush banlist add REGEX:^minecraft:(?!filled_).*_map$`.
+
 ### Requirements
 
-- **Minecraft**: 26.2
-- **Server**: Paper 26.2 (for plugin mode)
-- **Mod loaders**: NeoForge 26.2.0.62, Fabric Loader 0.19.3 and Fabric API 0.158.0+26.2
+- **Minecraft**: 26.3
+- **Server**: Paper 26.3 (for plugin mode)
+- **Mod loaders**: NeoForge 26.3.0.119, Fabric Loader 0.20.1 and Fabric API 0.169.4+26.3
 - **Java**: 25 or higher
 
 ### Commands
@@ -104,7 +125,7 @@ Main command for managing the mini-game.
 - `/lootrush start` - starts a new game
 
     - Teleports all players with the "player" role to random locations
-    - Selects a random item
+    - Selects the target item by a player vote (see below)
     - Starts a 10-second countdown
 
 - `/lootrush stop` - stops the current game
@@ -139,11 +160,12 @@ Main command for managing the mini-game.
 - `/lootrush banlist` - shows the current banned-items list
 - `/lootrush banlist add <item|REGEX:...>` - adds an item or pattern to the ban list and saves the config
 - `/lootrush banlist remove <item|REGEX:...>` - removes an item or pattern from the ban list and saves the config
+- `/lootrush vote [number]` - reopens the item vote menu, or votes for option `number` (available to all players)
 
 ##### Permissions
 
-- Paper: `lootrush.admin` permission for all commands (default: operators only)
-- NeoForge and Fabric: Minecraft Game Master command level
+- Paper: `lootrush.admin` permission for all commands except `vote` (default: operators only); `/lootrush vote` is available to every player
+- NeoForge and Fabric: Minecraft Game Master command level for all commands except `vote`; `/lootrush vote` is available to every player
 
 ### Usage
 
@@ -206,6 +228,15 @@ Main command for managing the mini-game.
 - The target item bossbar shows progress to the next swap
 - After teleportation, players receive invincibility for 25 seconds
 
+#### Item Vote
+
+- After `/lootrush start` every participant gets a chest menu with 3 random items from the pool (`vote-options`); click an item to vote. The same options are also posted in chat as clickable links
+- Players stay at spawn while voting; safe locations and chunks are prepared at the same time, so nobody sees their biome before the target is chosen
+- Each item shows its current vote count, your choice glows, and the clock at the bottom counts down the time left; a vote can be changed until the end, `/lootrush vote` reopens the menu
+- The vote ends after `vote-seconds` or as soon as every participant has voted. The item with the most votes wins; ties (and no votes at all) are settled randomly among the leaders
+- `/lootrush skip` during the round picks a new random item without a new vote
+- Set `vote-enabled: false` to go back to a fully random target
+
 #### Item Selection
 
 The plugin automatically filters items, excluding:
@@ -219,8 +250,8 @@ The plugin automatically filters items, excluding:
 - Teleportation may take some time with a large number of players due to chunk loading
 - Chunk loading speed depends on the host disk
 - The game works only in the overworld (not in Nether/End)
-- Legacy `1.21.x`, `26.1.x` support is best-effort and maintained via legacy branch/tag snapshots
-- Primary supported line is Minecraft 26.2
+- Legacy `1.21.x`, `26.1.x`, `26.2` support is best-effort and maintained via legacy branch/tag snapshots (Minecraft 26.2: tag `1.6`)
+- Primary supported line is Minecraft 26.3
 
 ### Build Matrix
 
@@ -247,11 +278,12 @@ For questions and suggestions, please create an issue in the project repository.
 ## Русский
 
 Мини-игра Minecraft, где игроки соревнуются, кто первым добудет случайный предмет. LootRush готов для Paper-серверов и модов NeoForge и Fabric.
-Текущая основная линия релиза поддерживает Minecraft 26.2 на всех трёх платформах.
+Текущая основная линия релиза поддерживает Minecraft 26.3 на всех трёх платформах.
 
 ### Основные функции
 
 - **Случайный предмет** - система автоматически выбирает предмет из пула доступных предметов
+- **Голосование за предмет** - перед раундом игроки выбирают цель из 3 случайных предметов в меню-сундуке
 - **Система ролей** - поддержка ролей игрока и наблюдателя
 - **Система жизней** - каждый игрок имеет 5 жизней, после смерти теряет одну жизнь
 - **Случайные телепортации** - игроки случайно меняются местами каждые 5 минут
@@ -263,9 +295,9 @@ For questions and suggestions, please create an issue in the project repository.
 
 Скачайте JAR LootRush для вашей платформы из Modrinth, CurseForge или релизов проекта.
 
-- **Paper**: запустите Paper 26.2 и поместите JAR плагина в папку `plugins` сервера.
-- **NeoForge**: установите NeoForge 26.2.0.62 и поместите JAR NeoForge в папку `mods` сборки или сервера.
-- **Fabric**: установите Fabric Loader 0.19.3 и Fabric API 0.158.0+26.2, затем поместите JAR Fabric в папку `mods` сборки или сервера.
+- **Paper**: запустите Paper 26.3 и поместите JAR плагина в папку `plugins` сервера.
+- **NeoForge**: установите NeoForge 26.3.0.119 и поместите JAR NeoForge в папку `mods` сборки или сервера.
+- **Fabric**: установите Fabric Loader 0.20.1 и Fabric API 0.169.4+26.3, затем поместите JAR Fabric в папку `mods` сборки или сервера.
 
 После установки перезапустите сервер или игру.
 
@@ -288,12 +320,24 @@ scatter-min-coord: 10000
 # scatter-max-coord: Максимальная координата для телепортации (по умолчанию 100000)
 scatter-max-coord: 100000
 
+# vote-enabled: Перед раундом участники голосуют за цель в меню-сундуке (по умолчанию true).
+# false — цель выбирается случайно, как раньше.
+vote-enabled: true
+
+# vote-seconds: Длительность голосования в секундах, 5–300 (по умолчанию 30). Заканчивается раньше, если проголосовали все.
+vote-seconds: 30
+
+# vote-options: Сколько случайных предметов предлагать, 2–5 (по умолчанию 3)
+vote-options: 3
+
 banned-items:
   - BEDROCK
   - BARRIER
   - REGEX:.*_SPAWN_EGG
   # ... и другие
 ```
+
+Обновление с 1.6: существующий `config.yml` не перезаписывается. Чтобы карты исследователя из 26.3 не попадали в пул предметов, добавьте `REGEX:^(?!FILLED_).*_MAP$` в `banned-items` или выполните `/lootrush banlist add REGEX:^(?!FILLED_).*_MAP$`.
 
 ### Конфигурация мода (NeoForge)
 
@@ -305,6 +349,9 @@ banned-items:
 swap-interval-seconds = 300
 scatter-min-coord = 10000
 scatter-max-coord = 100000
+vote-enabled = true
+vote-seconds = 30
+vote-options = 3
 
 banned-items = [
   "minecraft:bedrock",
@@ -322,15 +369,20 @@ Fabric создаёт `config/lootrush.json` с теми же параметра
   "swap-interval-seconds": 300,
   "scatter-min-coord": 10000,
   "scatter-max-coord": 100000,
+  "vote-enabled": true,
+  "vote-seconds": 30,
+  "vote-options": 3,
   "banned-items": ["minecraft:bedrock", "minecraft:barrier", "REGEX:.*_spawn_egg"]
 }
 ```
 
+Обновление модов с 1.6: существующие `lootrush-common.toml` и `lootrush.json` сохраняются как есть. Чтобы карты исследователя из 26.3 не попадали в пул предметов, добавьте `REGEX:^minecraft:(?!filled_).*_map$` в `banned-items` или выполните `/lootrush banlist add REGEX:^minecraft:(?!filled_).*_map$`.
+
 ### Требования
 
-- **Minecraft**: 26.2
-- **Сервер**: Paper 26.2
-- **Мод-лоадеры**: NeoForge 26.2.0.62, Fabric Loader 0.19.3 и Fabric API 0.158.0+26.2
+- **Minecraft**: 26.3
+- **Сервер**: Paper 26.3
+- **Мод-лоадеры**: NeoForge 26.3.0.119, Fabric Loader 0.20.1 и Fabric API 0.169.4+26.3
 - **Java**: 25+
 
 ### Команды
@@ -346,7 +398,7 @@ Fabric создаёт `config/lootrush.json` с теми же параметра
 - `/lootrush start` - запускает новую игру
 
     - Телепортирует всех игроков с ролью "player" на случайные локации
-    - Выбирает случайный предмет
+    - Выбирает цель голосованием игроков (см. ниже)
     - Начинает отсчёт 10 секунд
 
 - `/lootrush stop` - останавливает текущую игру
@@ -381,11 +433,12 @@ Fabric создаёт `config/lootrush.json` с теми же параметра
 - `/lootrush banlist` - показывает текущий список запрещённых предметов
 - `/lootrush banlist add <item|REGEX:...>` - добавляет предмет или шаблон в banlist и сохраняет конфиг
 - `/lootrush banlist remove <item|REGEX:...>` - удаляет предмет или шаблон из banlist и сохраняет конфиг
+- `/lootrush vote [номер]` - снова открывает меню голосования или голосует за вариант `номер` (доступна всем игрокам)
 
 ##### Разрешения
 
-- Paper: разрешение `lootrush.admin` для всех команд (по умолчанию только для операторов)
-- NeoForge и Fabric: уровень прав Minecraft Game Master
+- Paper: разрешение `lootrush.admin` для всех команд, кроме `vote` (по умолчанию только для операторов); `/lootrush vote` доступна всем игрокам
+- NeoForge и Fabric: уровень прав Minecraft Game Master для всех команд, кроме `vote`; `/lootrush vote` доступна всем игрокам
 
 ### Использование
 
@@ -448,6 +501,15 @@ Fabric создаёт `config/lootrush.json` с теми же параметра
 - Боссбар цели отсчитывает время до следующего свапа
 - После телепортации игроки получают неуязвимость на 25 секунд
 
+#### Голосование за предмет
+
+- После `/lootrush start` каждому участнику открывается меню-сундук с 3 случайными предметами из пула (`vote-options`); чтобы проголосовать, нажмите на предмет. Те же варианты дублируются в чат кликабельными ссылками
+- Во время голосования игроки остаются на спавне, а безопасные точки и чанки готовятся параллельно — никто не видит свой биом до выбора цели
+- На каждом предмете видно число голосов, ваш выбор подсвечивается, а часы внизу показывают оставшееся время; голос можно менять до конца, `/lootrush vote` снова открывает меню
+- Голосование заканчивается через `vote-seconds` или сразу, как только проголосовали все участники. Побеждает предмет с наибольшим числом голосов; при ничьей (и если никто не проголосовал) победитель выбирается случайно среди лидеров
+- `/lootrush skip` во время раунда выбирает новый случайный предмет без повторного голосования
+- `vote-enabled: false` возвращает полностью случайный выбор цели
+
 #### Выбор предметов
 
 Плагин автоматически фильтрует предметы, исключая:
@@ -461,8 +523,8 @@ Fabric создаёт `config/lootrush.json` с теми же параметра
 - Телепортация может занять некоторое время при большом количестве игроков из-за загрузки чанков
 - Скорость загрузки чанков зависит от диска хоста
 - Игра работает только в обычном мире (не в Nether/End)
-- Линия Minecraft `1.21.x`, `26.1.x` поддерживается в режиме best-effort через legacy ветки/теги
-- Основная поддерживаемая линия — Minecraft `26.2`
+- Линии Minecraft `1.21.x`, `26.1.x`, `26.2` поддерживаются в режиме best-effort через legacy ветки/теги (Minecraft 26.2: тег `1.6`)
+- Основная поддерживаемая линия — Minecraft `26.3`
 
 ### Матрица сборок
 

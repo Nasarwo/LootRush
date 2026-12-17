@@ -41,7 +41,9 @@ public final class Config {
             "REGEX:^minecraft:sculk.*", "REGEX:.*debug_stick.*", "REGEX:.*reinforced_deepslate.*",
             "REGEX:.*budding_amethyst.*", "REGEX:.*spawner.*", "REGEX:.*suspicious.*",
             "REGEX:.*sherd.*", "REGEX:.*coral_block.*", "REGEX:.*mushroom_block.*",
-            "REGEX:.*mushroom_stem.*", "REGEX:.*amethyst_bud.*"
+            "REGEX:.*mushroom_stem.*", "REGEX:.*amethyst_bud.*",
+            // Explorer maps (26.3+): only from cartographer trades and structure loot.
+            "REGEX:^minecraft:(?!filled_).*_map$"
     );
 
     @SerializedName("banned-items")
@@ -52,6 +54,12 @@ public final class Config {
     public int scatterMinCoord = 10000;
     @SerializedName("scatter-max-coord")
     public int scatterMaxCoord = 100000;
+    @SerializedName("vote-enabled")
+    public boolean voteEnabled = true;
+    @SerializedName("vote-seconds")
+    public int voteSeconds = 30;
+    @SerializedName("vote-options")
+    public int voteOptions = 3;
 
     public static Config load() {
         Config config = new Config();
@@ -86,6 +94,8 @@ public final class Config {
         swapIntervalSeconds = clamp(swapIntervalSeconds, 10, 3600);
         scatterMinCoord = clamp(scatterMinCoord, 0, 1_000_000);
         scatterMaxCoord = clamp(scatterMaxCoord, 1000, 1_000_000);
+        voteSeconds = clamp(voteSeconds, 5, 300);
+        voteOptions = clamp(voteOptions, 2, 5);
     }
 
     private void save() {

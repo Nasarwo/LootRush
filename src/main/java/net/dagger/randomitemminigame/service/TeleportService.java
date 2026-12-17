@@ -73,6 +73,14 @@ public class TeleportService {
 	}
 
 	public CompletableFuture<Void> scatterPlayers(List<Player> players) {
+		return scatterPlayers(players, CompletableFuture.completedFuture(null));
+	}
+
+	/**
+	 * Finds locations and preloads chunks right away, but teleports players only after
+	 * {@code beforeTeleport} completes (for example, when the item vote ends).
+	 */
+	public CompletableFuture<Void> scatterPlayers(List<Player> players, CompletableFuture<?> beforeTeleport) {
 		cancelled = true;
 		clearBossBar();
 		for (CompletableFuture<?> operation : activeOperations) {
@@ -84,7 +92,7 @@ public class TeleportService {
 		cancelled = false;
 		Map<LanguageService.Language, BossBar> scatterBars = createScatterBossBar(players, players.size());
 		currentBossBars.putAll(scatterBars);
-		CompletableFuture<Void> mainFuture = teleportPlayers(players, scatterBars);
+		CompletableFuture<Void> mainFuture = teleportPlayers(players, scatterBars, beforeTeleport);
 		trackOperation(mainFuture);
 		return mainFuture.whenComplete((ignored, throwable) -> {
 			hideScatterBossBar(scatterBars, throwable == null && !cancelled);
@@ -101,7 +109,8 @@ public class TeleportService {
 		});
 	}
 
-	private CompletableFuture<Void> teleportPlayers(List<Player> players, Map<LanguageService.Language, BossBar> scatterBars) {
+	private CompletableFuture<Void> teleportPlayers(List<Player> players, Map<LanguageService.Language, BossBar> scatterBars,
+			CompletableFuture<?> beforeTeleport) {
 		if (players.isEmpty() || cancelled) {
 			return CompletableFuture.completedFuture(null);
 		}
@@ -132,7 +141,8 @@ public class TeleportService {
 
 			CompletableFuture<Void> chunksFuture = preloadAllChunksParallel(targetsList, targetsList);
 			trackOperation(chunksFuture);
-			return chunksFuture.thenRun(() -> Bukkit.getScheduler().runTask(plugin, () -> {
+			CompletableFuture<Void> readyFuture = chunksFuture.thenCompose(ignored -> beforeTeleport.thenApply(result -> (Void) null));
+			return readyFuture.thenRun(() -> Bukkit.getScheduler().runTask(plugin, () -> {
 				if (cancelled) {
 					return;
 				}

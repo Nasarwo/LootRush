@@ -41,8 +41,8 @@ public class Messages {
 	}
 
 	public enum MessageKey {
-		USAGE("/lootrush <start|stop|status|role|skip|debug|lang>", "/lootrush <start|stop|status|role|skip|debug|lang>", "/lootrush <start|stop|status|role|skip|debug|lang>", NamedTextColor.YELLOW),
-		UNKNOWN_SUBCOMMAND("Неизвестная подкоманда. Используйте: start, stop, status, role, skip, debug или lang.", "Unknown subcommand. Use: start, stop, status, role, skip, debug or lang.", "Невідома підкоманда. Використовуйте: start, stop, status, role, skip, debug або lang.", NamedTextColor.RED),
+		USAGE("/lootrush <start|stop|status|role|skip|debug|lang|banlist|vote>", "/lootrush <start|stop|status|role|skip|debug|lang|banlist|vote>", "/lootrush <start|stop|status|role|skip|debug|lang|banlist|vote>", NamedTextColor.YELLOW),
+		UNKNOWN_SUBCOMMAND("Неизвестная подкоманда. Используйте: start, stop, status, role, skip, debug, lang, banlist или vote.", "Unknown subcommand. Use: start, stop, status, role, skip, debug, lang, banlist or vote.", "Невідома підкоманда. Використовуйте: start, stop, status, role, skip, debug, lang, banlist або vote.", NamedTextColor.RED),
 		GAME_ALREADY_RUNNING("Мини-игра уже запущена или идёт отсчёт.", "The minigame is already running or countdown is in progress.", "Міні-гру вже запущено або триває відлік.", NamedTextColor.RED),
 		NO_PLAYERS("Нет игроков, участвующих в мини-игре. Используйте /lootrush role player.", "No players participating in the minigame. Use /lootrush role player.", "Немає гравців, які беруть участь у міні-грі. Використовуйте /lootrush role player.", NamedTextColor.RED),
 		RANDOM_ITEM_HEADER("=== Случайный предмет ===", "=== Random Item ===", "=== Випадковий предмет ===", NamedTextColor.GOLD),
@@ -130,7 +130,24 @@ public class Messages {
 		BOSS_BAR_TARGET_ITEM("Найти: ", "Find: ", "Знайти: ", NamedTextColor.WHITE),
 		LEADERBOARD_TITLE("=== Победители ===", "=== Winners ===", "=== Переможці ===", NamedTextColor.GOLD),
 		LEADERBOARD_LINE("  %d. %s — %d побед", "  %d. %s — %d wins", "  %d. %s — %d перемог", NamedTextColor.YELLOW),
-		LEADERBOARD_EMPTY("Побед пока нет.", "No wins yet.", "Перемог поки немає.", NamedTextColor.GRAY);
+		LEADERBOARD_EMPTY("Побед пока нет.", "No wins yet.", "Перемог поки немає.", NamedTextColor.GRAY),
+		NO_PERMISSION("Недостаточно прав для этой команды.", "You don't have permission to use this command.", "Недостатньо прав для цієї команди.", NamedTextColor.RED),
+		VOTE_STARTED("Голосование за предмет (%d с):", "Vote for the item (%d s):", "Голосування за предмет (%d с):", NamedTextColor.GOLD),
+		VOTE_BUTTON_TOOLTIP("Голосовать за этот предмет", "Vote for this item", "Голосувати за цей предмет", NamedTextColor.YELLOW),
+		VOTE_CAST("Ваш голос: ", "Your vote: ", "Ваш голос: ", NamedTextColor.GREEN),
+		VOTE_MENU_TITLE("Выберите предмет", "Pick the item", "Оберіть предмет", NamedTextColor.DARK_GRAY),
+		VOTE_MENU_VOTES("Голосов: %d", "Votes: %d", "Голосів: %d", NamedTextColor.GOLD),
+		VOTE_MENU_CLICK("Нажмите, чтобы проголосовать", "Click to vote", "Натисніть, щоб проголосувати", NamedTextColor.YELLOW),
+		VOTE_MENU_YOUR_CHOICE("✔ Ваш выбор", "✔ Your choice", "✔ Ваш вибір", NamedTextColor.GREEN),
+		VOTE_MENU_TIMER("Осталось: %d с", "Time left: %d s", "Залишилось: %d с", NamedTextColor.YELLOW),
+		VOTE_MENU_HINT("Голос можно менять до конца. Меню снова: /lootrush vote", "You can change your vote until the end. Reopen: /lootrush vote", "Голос можна змінювати до кінця. Меню знову: /lootrush vote", NamedTextColor.GRAY),
+		VOTE_RESULT("Голосование завершено! Ищем: ", "Voting finished! Target: ", "Голосування завершено! Шукаємо: ", NamedTextColor.GOLD),
+		VOTE_RESULT_VOTES(" (голосов: %d)", " (votes: %d)", " (голосів: %d)", NamedTextColor.GRAY),
+		VOTE_NOT_ACTIVE("Сейчас нет голосования.", "There is no vote right now.", "Зараз немає голосування.", NamedTextColor.RED),
+		VOTE_NOT_PARTICIPANT("Голосовать могут только участники раунда.", "Only round participants can vote.", "Голосувати можуть лише учасники раунду.", NamedTextColor.RED),
+		VOTE_INVALID_OPTION("Нет такого варианта. Доступно: 1–%d.", "No such option. Available: 1–%d.", "Немає такого варіанта. Доступно: 1–%d.", NamedTextColor.RED),
+		VOTE_USAGE("Использование: /lootrush vote [номер]", "Usage: /lootrush vote [number]", "Використання: /lootrush vote [номер]", NamedTextColor.YELLOW),
+		VOTE_IN_PROGRESS("Идёт голосование за предмет.", "Item vote in progress.", "Триває голосування за предмет.", NamedTextColor.YELLOW);
 
 		private final String russian;
 		private final String english;

@@ -77,6 +77,14 @@ public class TeleportService {
     }
 
     public CompletableFuture<Void> scatterPlayers(List<ServerPlayer> players) {
+        return scatterPlayers(players, CompletableFuture.completedFuture(null));
+    }
+
+    /**
+     * Finds locations and preloads chunks right away, but teleports players only after
+     * {@code beforeTeleport} completes (for example, when the item vote ends).
+     */
+    public CompletableFuture<Void> scatterPlayers(List<ServerPlayer> players, CompletableFuture<?> beforeTeleport) {
         cancelled = true;
         clearBossBar();
         for (CompletableFuture<?> operation : activeOperations) {
@@ -89,7 +97,7 @@ public class TeleportService {
 
         Map<LanguageService.Language, ServerBossEvent> scatterBars = createScatterBossBar(players, players.size());
         currentBossBars.putAll(scatterBars);
-        CompletableFuture<Void> mainFuture = teleportPlayers(players, scatterBars);
+        CompletableFuture<Void> mainFuture = teleportPlayers(players, scatterBars, beforeTeleport);
         trackOperation(mainFuture);
         return mainFuture.whenComplete((ignored, throwable) -> {
             hideScatterBossBar(scatterBars, throwable == null && !cancelled, players.isEmpty() ? null : players.get(0).level().getServer());
@@ -104,7 +112,8 @@ public class TeleportService {
         });
     }
 
-    private CompletableFuture<Void> teleportPlayers(List<ServerPlayer> players, Map<LanguageService.Language, ServerBossEvent> scatterBars) {
+    private CompletableFuture<Void> teleportPlayers(List<ServerPlayer> players, Map<LanguageService.Language, ServerBossEvent> scatterBars,
+                                                    CompletableFuture<?> beforeTeleport) {
         if (players.isEmpty() || cancelled) {
             return CompletableFuture.completedFuture(null);
         }
@@ -135,7 +144,8 @@ public class TeleportService {
 
             CompletableFuture<Void> chunksFuture = preloadAllChunksParallel(targets, targets);
             trackOperation(chunksFuture);
-            return chunksFuture.thenRun(() -> {
+            CompletableFuture<Void> readyFuture = chunksFuture.thenCompose(ignored -> beforeTeleport.thenApply(result -> (Void) null));
+            return readyFuture.thenRun(() -> {
                 if (cancelled) {
                     return;
                 }
@@ -567,7 +577,7 @@ public class TeleportService {
         player.setItemSlot(EquipmentSlot.OFFHAND, ItemStack.EMPTY);
         player.setRespawnPosition(new ServerPlayer.RespawnConfig(LevelData.RespawnData.of(player.level().dimension(), pos, player.getYRot(), player.getXRot()), true), false);
 
-        player.setInvulnerable(true);
+        player.setPermanentlyInvulnerable(true);
         invulnerabilityTicks.put(player.getUUID(), 500);
 
         LanguageService.Language lang = languageService.getLanguage(player);
@@ -731,7 +741,7 @@ public class TeleportService {
             if (ticksLeft <= 0) {
                 ServerPlayer player = server.getPlayerList().getPlayer(entry.getKey());
                 if (player != null) {
-                    player.setInvulnerable(false);
+                    player.setPermanentlyInvulnerable(false);
                 }
                 iterator.remove();
                 continue;

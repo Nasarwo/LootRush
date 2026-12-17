@@ -2,7 +2,7 @@ plugins {
 	id "java"
 }
 
-version = "1.6"
+version = "1.7"
 group = "net.dagger.randomitemminigame"
 
 base.archivesName = "plugin"
@@ -11,7 +11,7 @@ def toolsDir = layout.projectDirectory.dir("build/tools")
 def runDir = layout.projectDirectory.dir("run")
 def pluginsDir = runDir.dir("plugins")
 def paperJar = runDir.file("paper.jar")
-def paperVersion = "26.2"
+def paperVersion = "26.3"
 
 def resolvePaperDownloadUrl = {
 	def apiUrl = "https://fill.papermc.io/v3/projects/paper/versions/${paperVersion}/builds/latest"
@@ -38,8 +38,8 @@ repositories {
 }
 
 dependencies {
-	compileOnly("io.papermc.paper:paper-api:26.2.build.+")
-	testImplementation("io.papermc.paper:paper-api:26.2.build.+")
+	compileOnly("io.papermc.paper:paper-api:26.3.build.+")
+	testImplementation("io.papermc.paper:paper-api:26.3.build.+")
 	testImplementation(platform("org.junit:junit-bom:5.12.2"))
 	testImplementation("org.junit.jupiter:junit-jupiter")
 	testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.12.2")
@@ -62,7 +62,7 @@ def javaLauncher = javaToolchains.launcherFor {
 
 tasks.withType(JavaCompile).configureEach {
 	options.release = javaVersion.toString() as Integer
-	options.compilerArgs += ['-Xlint:-removal']
+	options.compilerArgs += ['-Xlint:deprecation,removal']
 }
 
 tasks.withType(Test).configureEach {

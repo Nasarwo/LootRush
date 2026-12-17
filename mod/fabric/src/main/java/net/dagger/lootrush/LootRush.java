@@ -1,5 +1,6 @@
 package net.dagger.lootrush;
 
+import net.dagger.lootrush.service.VoteRules;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
@@ -101,7 +102,8 @@ public class LootRush implements ModInitializer {
 				config.swapIntervalSeconds,
 				config.scatterMinCoord,
 				config.scatterMaxCoord,
-				config::setBannedItems);
+				config::setBannedItems,
+				new VoteRules.Settings(config.voteEnabled, config.voteSeconds, config.voteOptions));
 		if (server != null) {
 			gameManager.setServer(server);
 		}

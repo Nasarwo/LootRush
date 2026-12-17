@@ -106,6 +106,17 @@ public class ItemService {
 		return itemPool.get(random.nextInt(itemPool.size()));
 	}
 
+	/** Picks up to {@code count} distinct items from the pool, in random order. */
+	public List<Material> pickRandomItems(int count) {
+		List<Material> pool = itemPool;
+		if (pool.isEmpty()) {
+			return List.of(Material.DIRT);
+		}
+		List<Material> shuffled = new ArrayList<>(pool);
+		Collections.shuffle(shuffled, random);
+		return List.copyOf(shuffled.subList(0, Math.min(count, shuffled.size())));
+	}
+
 	public boolean isItemInPool(Material material) {
 		return itemPool.contains(material);
 	}

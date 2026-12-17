@@ -1,6 +1,7 @@
 package net.dagger.lootrush;
 
 import com.mojang.logging.LogUtils;
+import net.dagger.lootrush.service.VoteRules;
 import net.minecraft.server.MinecraftServer;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.ModContainer;
@@ -20,7 +21,8 @@ public class LootRush {
     private MinecraftServer server;
 
     public LootRush(ModContainer modContainer) {
-        modContainer.registerConfig(ModConfig.Type.COMMON, Config.SPEC);
+        // NeoForge 26.3 renamed COMMON to LOCAL; keep the 1.6 file name so existing configs are picked up.
+        modContainer.registerConfig(ModConfig.Type.LOCAL, Config.SPEC, MODID + "-common.toml");
 
         NeoForge.EVENT_BUS.register(this);
     }
@@ -34,7 +36,8 @@ public class LootRush {
                 Config.SWAP_INTERVAL_SECONDS.get(),
                 Config.SCATTER_MIN_COORD.get(),
                 Config.SCATTER_MAX_COORD.get(),
-                Config::setBannedItems
+                Config::setBannedItems,
+                new VoteRules.Settings(Config.VOTE_ENABLED.get(), Config.VOTE_SECONDS.get(), Config.VOTE_OPTIONS.get())
         );
         NeoForge.EVENT_BUS.register(gameManager);
         if (server != null) {

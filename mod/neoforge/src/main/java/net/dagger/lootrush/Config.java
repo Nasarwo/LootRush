@@ -92,7 +92,9 @@ public class Config {
                     "REGEX:.*coral_block.*",
                     "REGEX:.*mushroom_block.*",
                     "REGEX:.*mushroom_stem.*",
-                    "REGEX:.*amethyst_bud.*"
+                    "REGEX:.*amethyst_bud.*",
+                    // Explorer maps (26.3+): only from cartographer trades and structure loot.
+                    "REGEX:^minecraft:(?!filled_).*_map$"
             ), (java.util.function.Supplier<String>) null, obj -> obj instanceof String);
 
     public static final ModConfigSpec.IntValue SWAP_INTERVAL_SECONDS = BUILDER
@@ -106,6 +108,18 @@ public class Config {
     public static final ModConfigSpec.IntValue SCATTER_MAX_COORD = BUILDER
             .comment("Maximum coordinate for scatter teleport")
             .defineInRange("scatter-max-coord", 100000, 1000, 1000000);
+
+    public static final ModConfigSpec.BooleanValue VOTE_ENABLED = BUILDER
+            .comment("Players vote for the target in a chest menu before the round; false picks it at random")
+            .define("vote-enabled", true);
+
+    public static final ModConfigSpec.IntValue VOTE_SECONDS = BUILDER
+            .comment("Vote duration in seconds; ends early once everyone has voted")
+            .defineInRange("vote-seconds", 30, 5, 300);
+
+    public static final ModConfigSpec.IntValue VOTE_OPTIONS = BUILDER
+            .comment("Number of random items to vote for")
+            .defineInRange("vote-options", 3, 2, 5);
 
     public static void setBannedItems(List<String> entries) {
         BANNED_ITEMS.set(new ArrayList<>(entries));

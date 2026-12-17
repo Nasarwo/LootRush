@@ -124,7 +124,7 @@ public class SwapService {
 
             currentPlayer.setRespawnPosition(new ServerPlayer.RespawnConfig(targetState.respawnData(), true), false);
 
-            currentPlayer.setInvulnerable(true);
+            currentPlayer.setPermanentlyInvulnerable(true);
             invulnerabilityTicks.put(currentPlayer.getUUID(), 500);
 
             currentPlayer.connection.send(new ClientboundSoundPacket(
@@ -149,7 +149,7 @@ public class SwapService {
             if (ticksLeft <= 0) {
                 ServerPlayer player = playersById.get(entry.getKey());
                 if (player != null) {
-                    player.setInvulnerable(false);
+                    player.setPermanentlyInvulnerable(false);
                 }
                 iterator.remove();
                 continue;

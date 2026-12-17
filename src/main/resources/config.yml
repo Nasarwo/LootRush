@@ -11,6 +11,17 @@ scatter-min-coord: 10000
 # scatter-max-coord: Максимальная координата для телепортации (по умолчанию 100000)
 scatter-max-coord: 100000
 
+# vote-enabled: Перед раундом участники голосуют за цель в меню-сундуке (по умолчанию true).
+# false — цель выбирается случайно, как раньше.
+vote-enabled: true
+
+# vote-seconds: Длительность голосования в секундах, 5–300 (по умолчанию 30).
+# Голосование заканчивается раньше, если проголосовали все участники.
+vote-seconds: 30
+
+# vote-options: Сколько случайных предметов предлагать, 2–5 (по умолчанию 3).
+vote-options: 3
+
 banned-items:
   - STRUCTURE_BLOCK
   - JIGSAW
@@ -92,3 +103,5 @@ banned-items:
   - REGEX:.*MUSHROOM_BLOCK.*
   - REGEX:.*MUSHROOM_STEM.*
   - REGEX:.*AMETHYST_BUD.*
+  # Explorer maps (26.3+): only from cartographer trades and structure loot. FILLED_MAP stays allowed.
+  - REGEX:^(?!FILLED_).*_MAP$
