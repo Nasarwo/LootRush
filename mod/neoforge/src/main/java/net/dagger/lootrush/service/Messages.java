@@ -42,8 +42,8 @@ public class Messages {
     }
 
     public enum MessageKey {
-        USAGE("/lootrush <start|stop|status|role|skip|debug|lang|banlist>", "/lootrush <start|stop|status|role|skip|debug|lang|banlist>", "/lootrush <start|stop|status|role|skip|debug|lang|banlist>", ChatFormatting.YELLOW),
-        UNKNOWN_SUBCOMMAND("Неизвестная подкоманда. Используйте: start, stop, status, role, skip, debug, lang или banlist.", "Unknown subcommand. Use: start, stop, status, role, skip, debug, lang or banlist.", "Невідома підкоманда. Використовуйте: start, stop, status, role, skip, debug, lang або banlist.", ChatFormatting.RED),
+        USAGE("/lootrush <start|stop|status|role|skip|debug|lang|banlist|vote>", "/lootrush <start|stop|status|role|skip|debug|lang|banlist|vote>", "/lootrush <start|stop|status|role|skip|debug|lang|banlist|vote>", ChatFormatting.YELLOW),
+        UNKNOWN_SUBCOMMAND("Неизвестная подкоманда. Используйте: start, stop, status, role, skip, debug, lang, banlist или vote.", "Unknown subcommand. Use: start, stop, status, role, skip, debug, lang, banlist or vote.", "Невідома підкоманда. Використовуйте: start, stop, status, role, skip, debug, lang, banlist або vote.", ChatFormatting.RED),
         GAME_ALREADY_RUNNING("Мини-игра уже запущена или идёт отсчёт.", "The minigame is already running or countdown is in progress.", "Міні-гру вже запущено або триває відлік.", ChatFormatting.RED),
         NO_PLAYERS("Нет игроков, участвующих в мини-игре. Используйте /lootrush role player.", "No players participating in the minigame. Use /lootrush role player.", "Немає гравців, які беруть участь у міні-грі. Використовуйте /lootrush role player.", ChatFormatting.RED),
         RANDOM_ITEM_HEADER("=== Случайный предмет ===", "=== Random Item ===", "=== Випадковий предмет ===", ChatFormatting.GOLD),
@@ -131,7 +131,22 @@ public class Messages {
 		BOSS_BAR_TARGET_ITEM("Найти: ", "Find: ", "Знайти: ", ChatFormatting.WHITE),
 		LEADERBOARD_TITLE("=== Побед: Топ ===", "=== Wins: Top ===", "=== Перемог: Топ ===", ChatFormatting.GOLD),
 		LEADERBOARD_LINE("  %d. %s — %d побед", "  %d. %s — %d wins", "  %d. %s — %d перемог", ChatFormatting.YELLOW),
-		LEADERBOARD_EMPTY("Побед пока нет.", "No wins yet.", "Перемог поки немає.", ChatFormatting.GRAY);
+		LEADERBOARD_EMPTY("Побед пока нет.", "No wins yet.", "Перемог поки немає.", ChatFormatting.GRAY),
+        VOTE_STARTED("Голосование за предмет (%d с):", "Vote for the item (%d s):", "Голосування за предмет (%d с):", ChatFormatting.GOLD),
+        VOTE_BUTTON_TOOLTIP("Голосовать за этот предмет", "Vote for this item", "Голосувати за цей предмет", ChatFormatting.YELLOW),
+        VOTE_CAST("Ваш голос: ", "Your vote: ", "Ваш голос: ", ChatFormatting.GREEN),
+        VOTE_MENU_TITLE("Выберите предмет", "Pick the item", "Оберіть предмет", ChatFormatting.DARK_GRAY),
+        VOTE_MENU_VOTES("Голосов: %d", "Votes: %d", "Голосів: %d", ChatFormatting.GOLD),
+        VOTE_MENU_CLICK("Нажмите, чтобы проголосовать", "Click to vote", "Натисніть, щоб проголосувати", ChatFormatting.YELLOW),
+        VOTE_MENU_YOUR_CHOICE("✔ Ваш выбор", "✔ Your choice", "✔ Ваш вибір", ChatFormatting.GREEN),
+        VOTE_MENU_TIMER("Осталось: %d с", "Time left: %d s", "Залишилось: %d с", ChatFormatting.YELLOW),
+        VOTE_MENU_HINT("Голос можно менять до конца. Меню снова: /lootrush vote", "You can change your vote until the end. Reopen: /lootrush vote", "Голос можна змінювати до кінця. Меню знову: /lootrush vote", ChatFormatting.GRAY),
+        VOTE_RESULT("Голосование завершено! Ищем: ", "Voting finished! Target: ", "Голосування завершено! Шукаємо: ", ChatFormatting.GOLD),
+        VOTE_RESULT_VOTES(" (голосов: %d)", " (votes: %d)", " (голосів: %d)", ChatFormatting.GRAY),
+        VOTE_NOT_ACTIVE("Сейчас нет голосования.", "There is no vote right now.", "Зараз немає голосування.", ChatFormatting.RED),
+        VOTE_NOT_PARTICIPANT("Голосовать могут только участники раунда.", "Only round participants can vote.", "Голосувати можуть лише учасники раунду.", ChatFormatting.RED),
+        VOTE_INVALID_OPTION("Нет такого варианта. Доступно: 1–%d.", "No such option. Available: 1–%d.", "Немає такого варіанта. Доступно: 1–%d.", ChatFormatting.RED),
+        VOTE_IN_PROGRESS("Идёт голосование за предмет.", "Item vote in progress.", "Триває голосування за предмет.", ChatFormatting.YELLOW);
 
 		private final String russian;
         private final String english;

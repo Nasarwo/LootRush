@@ -4,17 +4,16 @@ version: ${version}
 description: Мини-игра в которой нужно найти случайный предмет и подставлять противников перед телепортом
 authors: [nasarwo]
 website:
-api-version: 26.2
+api-version: 26.3
 load: STARTUP
 
 commands:
   lootrush:
     description: Управление мини-игрой
-    usage: /lootrush <start|stop|status|role|skip|debug|lang|banlist>
+    usage: /lootrush <start|stop|status|role|skip|debug|lang|banlist|vote>
     aliases: [lr]
-    permission: lootrush.admin
 
 permissions:
   lootrush.admin:
-    description: Позволяет запускать и останавливать мини-игру
+    description: Позволяет управлять мини-игрой (все подкоманды, кроме vote)
     default: op

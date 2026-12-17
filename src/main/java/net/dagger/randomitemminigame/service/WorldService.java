@@ -7,19 +7,18 @@ import java.util.logging.Logger;
 
 import org.bukkit.Bukkit;
 import org.bukkit.Difficulty;
-import org.bukkit.GameRule;
+import org.bukkit.GameRules;
 import org.bukkit.World;
 import org.bukkit.advancement.Advancement;
 import org.bukkit.advancement.AdvancementProgress;
 import org.bukkit.entity.Player;
 
-@SuppressWarnings("removal")
 public class WorldService {
 	private static final Logger LOGGER = Bukkit.getLogger();
 
 	private void applyCommonWorldRules(World world, boolean daylightCycle, boolean weatherCycle) {
-		world.setGameRule(GameRule.DO_DAYLIGHT_CYCLE, daylightCycle);
-		world.setGameRule(GameRule.DO_WEATHER_CYCLE, weatherCycle);
+		world.setGameRule(GameRules.ADVANCE_TIME, daylightCycle);
+		world.setGameRule(GameRules.ADVANCE_WEATHER, weatherCycle);
 		if (!daylightCycle) {
 			try {
 				world.setTime(0);

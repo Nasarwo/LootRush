@@ -15,6 +15,10 @@ import org.bukkit.command.TabCompleter;
 import org.bukkit.entity.Player;
 
 public class CommandService implements TabCompleter {
+	public static final String ADMIN_PERMISSION = "lootrush.admin";
+	private static final List<String> ADMIN_SUBCOMMANDS = List.of("start", "stop", "status", "role", "skip", "debug", "lang", "banlist");
+	private static final List<String> PLAYER_SUBCOMMANDS = List.of("vote");
+
 	private final LanguageService languageService;
 	private final Consumer<CommandSender> handleStart;
 	private final Consumer<CommandSender> handleStop;
@@ -24,6 +28,7 @@ public class CommandService implements TabCompleter {
 	private final Consumer<CommandSenderAndArgs> handleRole;
 	private final Consumer<CommandSenderAndArgs> handleLang;
 	private final Consumer<CommandSenderAndArgs> handleBanlist;
+	private final Consumer<CommandSenderAndArgs> handleVote;
 	private final Supplier<List<String>> banlistEntriesSupplier;
 
 	public CommandService(
@@ -36,6 +41,7 @@ public class CommandService implements TabCompleter {
 			Consumer<CommandSenderAndArgs> handleRole,
 			Consumer<CommandSenderAndArgs> handleLang,
 			Consumer<CommandSenderAndArgs> handleBanlist,
+			Consumer<CommandSenderAndArgs> handleVote,
 			Supplier<List<String>> banlistEntriesSupplier) {
 		this.languageService = languageService;
 		this.handleStart = handleStart;
@@ -46,6 +52,7 @@ public class CommandService implements TabCompleter {
 		this.handleRole = handleRole;
 		this.handleLang = handleLang;
 		this.handleBanlist = handleBanlist;
+		this.handleVote = handleVote;
 		this.banlistEntriesSupplier = banlistEntriesSupplier;
 	}
 
@@ -56,7 +63,16 @@ public class CommandService implements TabCompleter {
 			return true;
 		}
 
-		switch (args[0].toLowerCase(Locale.ROOT)) {
+		String subcommand = args[0].toLowerCase(Locale.ROOT);
+		if (ADMIN_SUBCOMMANDS.contains(subcommand) && !sender.hasPermission(ADMIN_PERMISSION)) {
+			sender.sendMessage(Messages.get(lang, Messages.MessageKey.NO_PERMISSION));
+			return true;
+		}
+
+		switch (subcommand) {
+		case "vote":
+			handleVote.accept(new CommandSenderAndArgs(sender, args));
+			return true;
 		case "start":
 			handleStart.accept(sender);
 			return true;
@@ -96,10 +112,19 @@ public class CommandService implements TabCompleter {
 
 	@Override
 	public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
+		boolean admin = sender.hasPermission(ADMIN_PERMISSION);
 		if (args.length == 1) {
-			return Arrays.asList("start", "stop", "status", "role", "skip", "debug", "lang", "banlist").stream()
+			List<String> options = new ArrayList<>(PLAYER_SUBCOMMANDS);
+			if (admin) {
+				options.addAll(ADMIN_SUBCOMMANDS);
+			}
+			return options.stream()
 					.filter(option -> option.startsWith(args[0].toLowerCase(Locale.ROOT)))
 					.collect(Collectors.toList());
+		}
+
+		if (!admin) {
+			return new ArrayList<>();
 		}
 
 		if (args.length == 2 && "lang".equalsIgnoreCase(args[0])) {

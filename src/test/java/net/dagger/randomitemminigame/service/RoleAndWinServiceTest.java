@@ -7,6 +7,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.PlayerInventory;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import org.mockito.quality.Strictness;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -15,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class RoleAndWinServiceTest {
 
     private Player mockPlayer() {
-        Player player = Mockito.mock(Player.class, Mockito.withSettings().lenient());
+        Player player = Mockito.mock(Player.class, Mockito.withSettings().strictness(Strictness.LENIENT));
         Mockito.when(player.getUniqueId()).thenReturn(java.util.UUID.randomUUID());
         return player;
     }

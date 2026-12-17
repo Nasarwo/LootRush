@@ -101,7 +101,8 @@ public class WinCountService {
     }
 
     public void updateTabListForAll() {
-        if (server == null) return;
+        // Fabric fires SERVER_STARTING before the player list exists.
+        if (server == null || server.getPlayerList() == null) return;
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
             LanguageService.Language lang = languageService.getLanguage(player);
             Component header = buildTabHeader();

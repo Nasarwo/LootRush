@@ -13,6 +13,7 @@ import net.dagger.randomitemminigame.service.ScoreboardService;
 import net.dagger.randomitemminigame.service.SwapService;
 import net.dagger.randomitemminigame.service.TeleportService;
 import net.dagger.randomitemminigame.service.TimerService;
+import net.dagger.randomitemminigame.service.VoteService;
 import net.dagger.randomitemminigame.service.WinCountService;
 import net.dagger.randomitemminigame.service.WinService;
 import net.dagger.randomitemminigame.service.WorldService;
@@ -47,6 +48,7 @@ import org.bukkit.scheduler.BukkitRunnable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
 import java.util.logging.Level;
 import java.util.stream.Collectors;
 
@@ -67,6 +69,8 @@ public class LootRushGameManager implements Listener, CommandExecutor, TabComple
 	private final WorldService worldService;
 	private final CommandService commandService;
 	private final GameInfoService gameInfoService;
+	private final VoteService voteService;
+	private final VoteService.Settings voteSettings;
 	private boolean debugEnabled = false;
 
 	private GameState state = GameState.IDLE;
@@ -74,8 +78,10 @@ public class LootRushGameManager implements Listener, CommandExecutor, TabComple
 	private BukkitRunnable countdownTask;
 	private BukkitRunnable monitorTask;
 
-	public LootRushGameManager(JavaPlugin plugin, List<String> bannedItems, int swapIntervalSeconds, int minScatterCoord, int maxScatterCoord) {
+	public LootRushGameManager(JavaPlugin plugin, List<String> bannedItems, int swapIntervalSeconds, int minScatterCoord, int maxScatterCoord,
+			VoteService.Settings voteSettings) {
 		this.plugin = plugin;
+		this.voteSettings = voteSettings;
 		this.languageService = new LanguageService();
 		this.roleService = new RoleService(languageService);
 		this.itemService = new ItemService(bannedItems);
@@ -86,6 +92,8 @@ public class LootRushGameManager implements Listener, CommandExecutor, TabComple
 		this.winCountService = new WinCountService(plugin, languageService);
 		this.worldService = new WorldService();
 		this.gameInfoService = new GameInfoService(languageService);
+		this.voteService = new VoteService(plugin, languageService);
+		Bukkit.getPluginManager().registerEvents(voteService, plugin);
 		this.teleportService = new TeleportService(plugin, languageService, this::broadcastToParticipants, minScatterCoord, maxScatterCoord);
 		this.swapService = new SwapService(
 				plugin,
@@ -105,6 +113,7 @@ public class LootRushGameManager implements Listener, CommandExecutor, TabComple
 				args -> handleRole(args.sender, args.args),
 				args -> handleLang(args.sender, args.args),
 				args -> handleBanlist(args.sender, args.args),
+				args -> handleVote(args.sender, args.args),
 				() -> itemService.getBannedItems());
 		Bukkit.getScheduler().runTask(plugin, () -> winCountService.updateTabListForAll());
 	}
@@ -139,7 +148,11 @@ public class LootRushGameManager implements Listener, CommandExecutor, TabComple
 			return;
 		}
 
-		targetItem = itemService.pickRandomItem();
+		List<Material> voteOptions = voteSettings.enabled()
+				? itemService.pickRandomItems(voteSettings.options())
+				: List.of();
+		boolean voting = voteOptions.size() >= 2;
+		targetItem = null;
 		state = GameState.COUNTDOWN;
 		roleService.prepareSpectators(spectators);
 		try {
@@ -156,33 +169,28 @@ public class LootRushGameManager implements Listener, CommandExecutor, TabComple
 			player.getInventory().setItemInOffHand(null);
 		}
 
-		broadcast(Messages.MessageKey.RANDOM_ITEM_HEADER);
-		for (Player player : Bukkit.getOnlinePlayers()) {
-			LanguageService.Language playerLang = languageService.getLanguage(player);
-			player.sendMessage(Component.text()
-					.append(Messages.get(playerLang, Messages.MessageKey.NEED_TO_OBTAIN))
-					.append(formatMaterial(targetItem).color(NamedTextColor.AQUA))
-					.build());
-		}
-		LanguageService.Language defaultLang = languageService.getDefaultLanguage();
-		Bukkit.getConsoleSender().sendMessage(Component.text()
-				.append(Messages.get(defaultLang, Messages.MessageKey.NEED_TO_OBTAIN))
-				.append(formatMaterial(targetItem).color(NamedTextColor.AQUA))
-				.build());
-		playSoundForAll(Sound.ENTITY_ENDER_DRAGON_GROWL, 1.0f, 1.0f);
-
 		List<Player> participantsSnapshot = new ArrayList<>(participants);
 		livesService.initializeLives(participantsSnapshot);
 		scoreboardService.createScoreboard(livesService.getAllLives());
 
-		teleportService.scatterPlayers(participantsSnapshot).whenComplete((ignored, throwable) -> Bukkit.getScheduler().runTask(plugin, () -> {
-			if (throwable != null) {
-				plugin.getLogger().severe("Не удалось телепортировать игроков: " + throwable.getMessage());
-				handleStop(sender);
+		// With voting, players stay at spawn until the target is chosen; chunks load meanwhile.
+		CompletableFuture<Void> targetChosen;
+		if (voting) {
+			targetChosen = voteService.start(participantsSnapshot, voteOptions, voteSettings.seconds())
+					.thenAccept(this::announceTarget);
+		} else {
+			announceTarget(itemService.pickRandomItem());
+			targetChosen = CompletableFuture.completedFuture(null);
+		}
+
+		teleportService.scatterPlayers(participantsSnapshot, targetChosen).whenComplete((ignored, throwable) -> Bukkit.getScheduler().runTask(plugin, () -> {
+			if (state != GameState.COUNTDOWN) {
 				return;
 			}
 
-			if (state != GameState.COUNTDOWN) {
+			if (throwable != null) {
+				plugin.getLogger().severe("Не удалось телепортировать игроков: " + throwable.getMessage());
+				handleStop(sender);
 				return;
 			}
 
@@ -206,6 +214,7 @@ public class LootRushGameManager implements Listener, CommandExecutor, TabComple
 		timerService.cancel();
 		timerService.updateState(GameState.IDLE);
 		swapService.stop();
+		voteService.cancel();
 		teleportService.cancel();
 		livesService.clear();
 		scoreboardService.clear();
@@ -260,6 +269,8 @@ public class LootRushGameManager implements Listener, CommandExecutor, TabComple
 		LanguageService.Language lang = getLanguage(sender);
 		if (state == GameState.IDLE) {
 			sender.sendMessage(Messages.get(lang, Messages.MessageKey.GAME_NOT_STARTED));
+		} else if (state == GameState.COUNTDOWN && voteService.isActive()) {
+			sender.sendMessage(Messages.get(lang, Messages.MessageKey.VOTE_IN_PROGRESS));
 		} else if (state == GameState.COUNTDOWN) {
 			sender.sendMessage(Component.text()
 					.append(Messages.get(lang, Messages.MessageKey.COUNTDOWN_IN_PROGRESS))
@@ -381,6 +392,7 @@ public class LootRushGameManager implements Listener, CommandExecutor, TabComple
 			languageService.setLanguage(player, newLang);
 			teleportService.onPlayerLanguageChanged(player, oldLang, newLang);
 			gameInfoService.updateLanguage(player, oldLang, newLang);
+			voteService.updateLanguage(player);
 			scoreboardService.updateLanguage(player, newLang);
 			winCountService.updateTabListForAll();
 			String langName;
@@ -473,6 +485,7 @@ public class LootRushGameManager implements Listener, CommandExecutor, TabComple
 	@EventHandler
 	public void onPlayerJoin(PlayerJoinEvent event) {
 		gameInfoService.addPlayer(event.getPlayer());
+		voteService.onPlayerJoin(event.getPlayer());
 		if (state == GameState.ACTIVE || state == GameState.COUNTDOWN) {
 			scoreboardService.addViewer(event.getPlayer(), livesService.getAllLives());
 		}
@@ -482,13 +495,14 @@ public class LootRushGameManager implements Listener, CommandExecutor, TabComple
 	@EventHandler
 	public void onPlayerQuit(PlayerQuitEvent event) {
 		gameInfoService.removePlayer(event.getPlayer());
+		voteService.onPlayerQuit(event.getPlayer());
 		scoreboardService.removePlayer(event.getPlayer());
 	}
 
 	@EventHandler
 	public void onEntityDamage(EntityDamageEvent event) {
 		if (event.getEntity() instanceof Player player) {
-			if (player.isInvulnerable() || (state == GameState.COUNTDOWN && roleService.getRole(player) == Role.PLAYER)) {
+			if (player.isMarkedInvulnerable() ||(state == GameState.COUNTDOWN && roleService.getRole(player) == Role.PLAYER)) {
 				event.setCancelled(true);
 			}
 		}
@@ -680,6 +694,52 @@ public class LootRushGameManager implements Listener, CommandExecutor, TabComple
 		worldService.resetBorder();
 		playSoundForAll(Sound.ENTITY_WITHER_DEATH, SoundCategory.MASTER, 1.5f, 0.8f);
 		targetItem = null;
+	}
+
+	private void announceTarget(Material item) {
+		if (state != GameState.COUNTDOWN) {
+			return;
+		}
+		targetItem = item;
+		broadcast(Messages.MessageKey.RANDOM_ITEM_HEADER);
+		for (Player player : Bukkit.getOnlinePlayers()) {
+			LanguageService.Language playerLang = languageService.getLanguage(player);
+			player.sendMessage(Component.text()
+					.append(Messages.get(playerLang, Messages.MessageKey.NEED_TO_OBTAIN))
+					.append(formatMaterial(targetItem).color(NamedTextColor.AQUA))
+					.build());
+		}
+		LanguageService.Language defaultLang = languageService.getDefaultLanguage();
+		Bukkit.getConsoleSender().sendMessage(Component.text()
+				.append(Messages.get(defaultLang, Messages.MessageKey.NEED_TO_OBTAIN))
+				.append(formatMaterial(targetItem).color(NamedTextColor.AQUA))
+				.build());
+		playSoundForAll(Sound.ENTITY_ENDER_DRAGON_GROWL, 1.0f, 1.0f);
+	}
+
+	private void handleVote(CommandSender sender, String[] args) {
+		LanguageService.Language lang = getLanguage(sender);
+		if (!(sender instanceof Player player)) {
+			sender.sendMessage(Messages.get(lang, Messages.MessageKey.VOTE_NOT_PARTICIPANT));
+			return;
+		}
+		if (args.length < 2) {
+			if (!voteService.isActive()) {
+				player.sendMessage(Messages.get(lang, Messages.MessageKey.VOTE_NOT_ACTIVE));
+			} else if (!voteService.openMenu(player)) {
+				player.sendMessage(Messages.get(lang, Messages.MessageKey.VOTE_NOT_PARTICIPANT));
+			}
+			return;
+		}
+		int optionNumber;
+		try {
+			optionNumber = Integer.parseInt(args[1]);
+		} catch (NumberFormatException e) {
+			player.sendMessage(Messages.get(lang, Messages.MessageKey.VOTE_USAGE));
+			return;
+		}
+		VoteService.VoteResult result = voteService.vote(player, optionNumber);
+		voteService.sendFailure(player, result);
 	}
 
 	private Component formatMaterial(Material material) {

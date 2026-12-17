@@ -1,6 +1,7 @@
 package net.dagger.lootrush;
 
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import net.dagger.lootrush.game.GameState;
@@ -41,6 +42,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
@@ -59,6 +61,8 @@ public class LootRushGameManager {
     private final WinService winService;
     private final WinCountService winCountService;
     private final GameInfoService gameInfoService;
+    private final VoteService voteService;
+    private final VoteRules.Settings voteSettings;
 
     private MinecraftServer server;
     private GameState state = GameState.IDLE;
@@ -71,7 +75,8 @@ public class LootRushGameManager {
     private final Map<UUID, BlockPos> countdownPositions = new HashMap<>();
 
     public LootRushGameManager(List<String> bannedItems, int swapIntervalSeconds, int scatterMinCoord, int scatterMaxCoord,
-                               Consumer<List<String>> banlistSaver) {
+                               Consumer<List<String>> banlistSaver, VoteRules.Settings voteSettings) {
+        this.voteSettings = voteSettings;
         this.languageService = new LanguageService();
         this.roleService = new RoleService(languageService);
         this.itemService = new ItemService(bannedItems);
@@ -82,6 +87,7 @@ public class LootRushGameManager {
         this.winService = new WinService(roleService);
         this.winCountService = new WinCountService(languageService);
         this.gameInfoService = new GameInfoService(languageService);
+        this.voteService = new VoteService(languageService);
 
         this.teleportService = new TeleportService(languageService, scatterMinCoord, scatterMaxCoord);
 
@@ -116,24 +122,28 @@ public class LootRushGameManager {
 
     private void registerLootRushCommand(CommandDispatcher<CommandSourceStack> dispatcher, String root) {
         dispatcher.register(Commands.literal(root)
-                .requires(source -> source.permissions().hasPermission(new Permission.HasCommandLevel(PermissionLevel.GAMEMASTERS)))
                 .executes(this::handleUsage)
-                .then(Commands.literal("start").executes(this::handleStart))
-                .then(Commands.literal("stop").executes(this::handleStop))
-                .then(Commands.literal("status").executes(this::handleStatus))
-                .then(Commands.literal("skip").executes(this::handleSkip))
-                .then(Commands.literal("debug").executes(this::handleDebug))
-                .then(Commands.literal("banlist")
+                // Only "vote" is open to everyone; the rest needs Game Master level and is hidden from others.
+                .then(Commands.literal("vote")
+                        .executes(this::handleVoteMenu)
+                        .then(Commands.argument("option", IntegerArgumentType.integer(1))
+                                .executes(this::handleVoteOption)))
+                .then(Commands.literal("start").requires(this::isAdmin).executes(this::handleStart))
+                .then(Commands.literal("stop").requires(this::isAdmin).executes(this::handleStop))
+                .then(Commands.literal("status").requires(this::isAdmin).executes(this::handleStatus))
+                .then(Commands.literal("skip").requires(this::isAdmin).executes(this::handleSkip))
+                .then(Commands.literal("debug").requires(this::isAdmin).executes(this::handleDebug))
+                .then(Commands.literal("banlist").requires(this::isAdmin)
                         .executes(this::handleBanlist)
                         .then(Commands.literal("add")
                                 .executes(this::handleBanlistUsage)
-                                .then(Commands.argument("entry", StringArgumentType.word())
+                                .then(Commands.argument("entry", StringArgumentType.greedyString())
                                         .executes(this::handleBanlistAdd)))
                         .then(Commands.literal("remove")
                                 .executes(this::handleBanlistUsage)
-                                .then(Commands.argument("entry", StringArgumentType.word())
+                                .then(Commands.argument("entry", StringArgumentType.greedyString())
                                         .executes(this::handleBanlistRemove))))
-                .then(Commands.literal("lang")
+                .then(Commands.literal("lang").requires(this::isAdmin)
                         .executes(this::handleLangUsage)
                         .then(Commands.argument("language", StringArgumentType.word())
                                 .suggests((context, builder) -> {
@@ -145,7 +155,7 @@ public class LootRushGameManager {
                                     return builder.buildFuture();
                                 })
                                 .executes(this::handleLang)))
-                .then(Commands.literal("role")
+                .then(Commands.literal("role").requires(this::isAdmin)
                         .executes(this::handleRoleUsage)
                         .then(Commands.argument("role", StringArgumentType.word())
                                 .suggests((context, builder) -> {
@@ -190,7 +200,11 @@ public class LootRushGameManager {
             return 0;
         }
 
-        targetItem = itemService.pickRandomItem();
+        List<Item> voteOptions = voteSettings.enabled()
+                ? itemService.pickRandomItems(voteSettings.options())
+                : List.of();
+        boolean voting = voteOptions.size() >= 2;
+        targetItem = null;
         state = GameState.COUNTDOWN;
         roleService.prepareSpectators(spectators);
         try {
@@ -206,28 +220,21 @@ public class LootRushGameManager {
             clearInventory(player);
         }
 
-        broadcast(Messages.MessageKey.RANDOM_ITEM_HEADER);
-        for (ServerPlayer player : online) {
-            LanguageService.Language playerLang = languageService.getLanguage(player);
-            MutableComponent msg = Component.empty()
-                    .append(Messages.get(playerLang, Messages.MessageKey.NEED_TO_OBTAIN))
-                    .append(formatItem(targetItem).withStyle(ChatFormatting.AQUA));
-            player.sendSystemMessage(msg);
-        }
-        if (server != null) {
-            LanguageService.Language defaultLang = languageService.getDefaultLanguage();
-            server.sendSystemMessage(Component.empty()
-                    .append(Messages.get(defaultLang, Messages.MessageKey.NEED_TO_OBTAIN))
-                    .append(formatItem(targetItem).withStyle(ChatFormatting.AQUA)));
-        }
-
-        playSoundForAll(SoundEvents.ENDER_DRAGON_GROWL, 1.0f, 1.0f);
-
         List<ServerPlayer> participantsSnapshot = new ArrayList<>(participants);
         livesService.initializeLives(participantsSnapshot);
         scoreboardService.createScoreboard(source.getServer().getScoreboard(), livesService.getAllLives(), online);
 
-        teleportService.scatterPlayers(participantsSnapshot).whenComplete((ignored, throwable) -> {
+        // With voting, players stay at spawn until the target is chosen; chunks load meanwhile.
+        CompletableFuture<Void> targetChosen;
+        if (voting) {
+            targetChosen = voteService.start(source.getServer(), participantsSnapshot, voteOptions, voteSettings.seconds())
+                    .thenAccept(this::announceTarget);
+        } else {
+            announceTarget(itemService.pickRandomItem());
+            targetChosen = CompletableFuture.completedFuture(null);
+        }
+
+        teleportService.scatterPlayers(participantsSnapshot, targetChosen).whenComplete((ignored, throwable) -> {
              source.getServer().execute(() -> {
                  if (throwable != null) {
                      if (isCancellation(throwable)) {
@@ -243,12 +250,67 @@ public class LootRushGameManager {
                  winService.removeTargetItemFromPlayers(participantsSnapshot, targetItem);
                  getWorldService().setWorldStateActive();
                  getWorldService().resetBorder();
-                 gameInfoService.showTargetItem(targetItem, online);
+                 gameInfoService.showTargetItem(targetItem, source.getServer().getPlayerList().getPlayers());
                  startCountdown();
              });
         });
 
         return 1;
+    }
+
+    private void announceTarget(Item item) {
+        if (state != GameState.COUNTDOWN) {
+            return;
+        }
+        targetItem = item;
+        broadcast(Messages.MessageKey.RANDOM_ITEM_HEADER);
+        if (server != null) {
+            for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+                LanguageService.Language playerLang = languageService.getLanguage(player);
+                MutableComponent msg = Component.empty()
+                        .append(Messages.get(playerLang, Messages.MessageKey.NEED_TO_OBTAIN))
+                        .append(formatItem(targetItem).withStyle(ChatFormatting.AQUA));
+                player.sendSystemMessage(msg);
+            }
+            LanguageService.Language defaultLang = languageService.getDefaultLanguage();
+            server.sendSystemMessage(Component.empty()
+                    .append(Messages.get(defaultLang, Messages.MessageKey.NEED_TO_OBTAIN))
+                    .append(formatItem(targetItem).withStyle(ChatFormatting.AQUA)));
+        }
+
+        playSoundForAll(SoundEvents.ENDER_DRAGON_GROWL, 1.0f, 1.0f);
+    }
+
+    private boolean isAdmin(CommandSourceStack source) {
+        return source.permissions().hasPermission(new Permission.HasCommandLevel(PermissionLevel.GAMEMASTERS));
+    }
+
+    private int handleVoteMenu(CommandContext<CommandSourceStack> context) {
+        LanguageService.Language lang = getLanguage(context.getSource());
+        if (!(context.getSource().getEntity() instanceof ServerPlayer player)) {
+            context.getSource().sendFailure(Messages.get(lang, Messages.MessageKey.VOTE_NOT_PARTICIPANT));
+            return 0;
+        }
+        if (!voteService.isActive()) {
+            context.getSource().sendFailure(Messages.get(lang, Messages.MessageKey.VOTE_NOT_ACTIVE));
+            return 0;
+        }
+        if (!voteService.openMenu(player)) {
+            context.getSource().sendFailure(Messages.get(lang, Messages.MessageKey.VOTE_NOT_PARTICIPANT));
+            return 0;
+        }
+        return 1;
+    }
+
+    private int handleVoteOption(CommandContext<CommandSourceStack> context) {
+        LanguageService.Language lang = getLanguage(context.getSource());
+        if (!(context.getSource().getEntity() instanceof ServerPlayer player)) {
+            context.getSource().sendFailure(Messages.get(lang, Messages.MessageKey.VOTE_NOT_PARTICIPANT));
+            return 0;
+        }
+        VoteService.VoteResult result = voteService.vote(player, IntegerArgumentType.getInteger(context, "option"));
+        voteService.sendFailure(player, result);
+        return result == VoteService.VoteResult.ACCEPTED ? 1 : 0;
     }
 
     private boolean isCancellation(Throwable throwable) {
@@ -314,6 +376,8 @@ public class LootRushGameManager {
         LanguageService.Language lang = getLanguage(context.getSource());
         if (state == GameState.IDLE) {
             context.getSource().sendSuccess(() -> Messages.get(lang, Messages.MessageKey.GAME_NOT_STARTED), false);
+        } else if (state == GameState.COUNTDOWN && voteService.isActive()) {
+            context.getSource().sendSuccess(() -> Messages.get(lang, Messages.MessageKey.VOTE_IN_PROGRESS), false);
         } else if (state == GameState.COUNTDOWN) {
             context.getSource().sendSuccess(() -> Component.empty()
                     .append(Messages.get(lang, Messages.MessageKey.COUNTDOWN_IN_PROGRESS))
@@ -353,6 +417,7 @@ public class LootRushGameManager {
             languageService.setLanguage(player, newLang);
             teleportService.onPlayerLanguageChanged(player, oldLang, newLang);
             gameInfoService.updateLanguage(player, oldLang, newLang);
+            voteService.updateLanguage(player);
             if (server != null) {
                 scoreboardService.updateLanguage(server.getScoreboard(), player, newLang);
                 winCountService.updateTabListForAll();
@@ -494,6 +559,7 @@ public class LootRushGameManager {
         timerService.updateState(GameState.IDLE);
         timerService.cancel();
         swapService.stop();
+        voteService.cancel();
         teleportService.cancel();
         livesService.clear();
         if (server != null) {
@@ -533,6 +599,7 @@ public class LootRushGameManager {
 
         long now = System.currentTimeMillis();
         teleportService.tickInvulnerability(server);
+        voteService.tick();
 
         if (isCountingDown) {
             if (now - lastCountdownTick >= 1000) {
@@ -644,6 +711,7 @@ public class LootRushGameManager {
     public void onPlayerJoin(PlayerEvent.PlayerLoggedInEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
             gameInfoService.addPlayer(player);
+            voteService.onPlayerJoin(player);
             if (state == GameState.ACTIVE || state == GameState.COUNTDOWN) {
                 scoreboardService.addViewer(server.getScoreboard(), player, livesService.getAllLives(), server.getPlayerList().getPlayers());
             }
@@ -655,6 +723,7 @@ public class LootRushGameManager {
     public void onPlayerQuit(PlayerEvent.PlayerLoggedOutEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
             gameInfoService.removePlayer(player);
+            voteService.onPlayerQuit(player);
             if (server != null) {
                 scoreboardService.removePlayer(server.getScoreboard(), player);
             }

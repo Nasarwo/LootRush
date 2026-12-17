@@ -3,6 +3,7 @@ package net.dagger.randomitemminigame.service;
 import org.bukkit.entity.Player;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import org.mockito.quality.Strictness;
 
 import java.util.List;
 import java.util.UUID;
@@ -14,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class LivesServiceTest {
 
     private Player mockPlayer(UUID id) {
-        Player player = Mockito.mock(Player.class, Mockito.withSettings().lenient());
+        Player player = Mockito.mock(Player.class, Mockito.withSettings().strictness(Strictness.LENIENT));
         Mockito.when(player.getUniqueId()).thenReturn(id);
         return player;
     }
