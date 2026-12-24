@@ -40,22 +40,32 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
 
 /**
  * Item vote before a round: participants pick the target from a few random items
  * in a vanilla chest menu. The item with the most votes wins; ties and no votes are
- * resolved randomly among the leaders. Everything runs on the server thread.
+ * resolved randomly among the leaders. If the reroll option gets more votes than any
+ * item, the vote starts over with new items. Everything runs on the server thread.
  */
 public class VoteService {
     public enum VoteResult {
         ACCEPTED,
         NOT_ACTIVE,
         NOT_PARTICIPANT,
-        INVALID_OPTION
+        INVALID_OPTION,
+        OUTDATED
     }
+
+    /** Option number of "replace all the items". */
+    public static final int REROLL_OPTION = 0;
+    /** For votes typed by hand: they are for whatever is offered now. */
+    public static final int CURRENT_SESSION = -1;
 
     private static final int MENU_SIZE = 27;
     private static final int TIMER_SLOT = 22;
+    private static final int REROLL_SLOT = 26;
+    private static final int REROLL_INDEX = REROLL_OPTION - 1;
     private static final int TICK_SECONDS = 5;
     private static final int TICKS_PER_SECOND = 20;
 
@@ -68,11 +78,16 @@ public class VoteService {
 
     private MinecraftServer server;
     private List<Item> options = List.of();
+    private final Set<Item> shownItems = new HashSet<>();
+    private Function<Set<Item>, List<Item>> itemSource;
+    /** Items for the next reroll; fewer than two means that rerolling is not possible. */
+    private List<Item> nextOptions = List.of();
+    private int rerollsLeft;
     private CompletableFuture<Item> result;
     private int durationSeconds;
     private int secondsLeft;
     private int ticks;
-    private long session;
+    private int session;
     private boolean finishRequested;
 
     public VoteService(LanguageService languageService) {
@@ -86,17 +101,17 @@ public class VoteService {
     /**
      * Starts a vote among {@code participants}. The returned future completes on the
      * server thread with the chosen item, or exceptionally if the vote is cancelled.
+     * {@code itemSource} picks items for a reroll and gets the ones already shown.
      */
-    public CompletableFuture<Item> start(MinecraftServer server, Collection<ServerPlayer> participants, List<Item> options, int seconds) {
+    public CompletableFuture<Item> start(MinecraftServer server, Collection<ServerPlayer> participants, List<Item> options,
+                                         VoteRules.Settings settings, Function<Set<Item>, List<Item>> itemSource) {
         cancel();
-        session++;
         this.server = server;
-        this.options = List.copyOf(options);
-        this.durationSeconds = seconds;
-        this.secondsLeft = seconds;
-        this.ticks = 0;
-        this.finishRequested = false;
-        votes.clear();
+        this.itemSource = itemSource;
+        this.rerollsLeft = settings.rerolls();
+        this.durationSeconds = settings.seconds();
+        shownItems.clear();
+        setOptions(options);
         voters.clear();
         pendingOpen.clear();
         for (ServerPlayer player : participants) {
@@ -109,6 +124,21 @@ public class VoteService {
             openMenu(player);
         }
         return result;
+    }
+
+    private void setOptions(List<Item> newOptions) {
+        session++;
+        options = List.copyOf(newOptions);
+        secondsLeft = durationSeconds;
+        ticks = 0;
+        finishRequested = false;
+        votes.clear();
+        shownItems.addAll(options);
+        nextOptions = rerollsLeft > 0 ? itemSource.apply(Set.copyOf(shownItems)) : List.of();
+    }
+
+    private boolean canReroll() {
+        return rerollsLeft > 0 && nextOptions.size() >= VoteRules.Settings.MIN_OPTIONS;
     }
 
     /** Called every server tick. */
@@ -149,14 +179,22 @@ public class VoteService {
         }
     }
 
-    /** Records a vote for option {@code optionNumber} (1-based) and confirms it in chat. */
-    public VoteResult vote(ServerPlayer player, int optionNumber) {
+    /**
+     * Records a vote for option {@code optionNumber} (1-based or {@link #REROLL_OPTION}) and confirms it in chat.
+     * {@code voteSession} comes from the chat link, so links to replaced items do not count for the new ones.
+     */
+    public VoteResult vote(ServerPlayer player, int optionNumber, int voteSession) {
+        if (isActive() && voteSession != CURRENT_SESSION && voteSession != session) {
+            return VoteResult.OUTDATED;
+        }
         VoteResult voteResult = recordVote(player, optionNumber);
         if (voteResult == VoteResult.ACCEPTED) {
             LanguageService.Language lang = languageService.getLanguage(player);
             player.sendSystemMessage(Component.empty()
                     .append(Messages.get(lang, Messages.MessageKey.VOTE_CAST))
-                    .append(itemName(options.get(optionNumber - 1)).withStyle(ChatFormatting.AQUA)));
+                    .append(optionNumber == REROLL_OPTION
+                            ? Messages.get(lang, Messages.MessageKey.VOTE_REROLL)
+                            : itemName(options.get(optionNumber - 1)).withStyle(ChatFormatting.AQUA)));
         }
         return voteResult;
     }
@@ -167,7 +205,7 @@ public class VoteService {
             return false;
         }
         LanguageService.Language lang = languageService.getLanguage(player);
-        long menuSession = session;
+        int menuSession = session;
         player.openMenu(new SimpleMenuProvider((containerId, inventory, menuPlayer) -> {
             VoteMenu menu = new VoteMenu(containerId, inventory, menuSession);
             fillMenu(menu, player);
@@ -182,6 +220,20 @@ public class VoteService {
         pendingOpen.clear();
         if (result != null && !result.isDone()) {
             result.completeExceptionally(new CancellationException("Vote cancelled"));
+        }
+    }
+
+    /** A player who is out of the round no longer votes. */
+    public void removeVoter(UUID playerId) {
+        if (!voters.remove(playerId)) {
+            return;
+        }
+        votes.remove(playerId);
+        pendingOpen.remove(playerId);
+        VoteMenu menu = openMenus.remove(playerId);
+        ServerPlayer player = getPlayer(playerId);
+        if (menu != null && player != null && player.containerMenu == menu) {
+            player.closeContainer();
         }
     }
 
@@ -211,6 +263,7 @@ public class VoteService {
             case NOT_ACTIVE -> player.sendSystemMessage(Messages.get(lang, Messages.MessageKey.VOTE_NOT_ACTIVE));
             case NOT_PARTICIPANT -> player.sendSystemMessage(Messages.get(lang, Messages.MessageKey.VOTE_NOT_PARTICIPANT));
             case INVALID_OPTION -> player.sendSystemMessage(Messages.get(lang, Messages.MessageKey.VOTE_INVALID_OPTION, options.size()));
+            case OUTDATED -> player.sendSystemMessage(Messages.get(lang, Messages.MessageKey.VOTE_OUTDATED));
             case ACCEPTED -> { }
         }
     }
@@ -237,6 +290,9 @@ public class VoteService {
     }
 
     private int optionAtSlot(int slot) {
+        if (slot == REROLL_SLOT && canReroll()) {
+            return REROLL_OPTION;
+        }
         for (int i = 0; i < options.size(); i++) {
             if (VoteRules.optionSlot(i, options.size()) == slot) {
                 return i + 1;
@@ -252,7 +308,7 @@ public class VoteService {
         if (!voters.contains(player.getUUID())) {
             return VoteResult.NOT_PARTICIPANT;
         }
-        if (optionNumber < 1 || optionNumber > options.size()) {
+        if (optionNumber == REROLL_OPTION ? !canReroll() : optionNumber < 1 || optionNumber > options.size()) {
             return VoteResult.INVALID_OPTION;
         }
         votes.put(player.getUUID(), optionNumber - 1);
@@ -267,9 +323,21 @@ public class VoteService {
     private int[] counts() {
         int[] counts = new int[options.size()];
         for (int index : votes.values()) {
-            counts[index]++;
+            if (index != REROLL_INDEX) {
+                counts[index]++;
+            }
         }
         return counts;
+    }
+
+    private int rerollVotes() {
+        int count = 0;
+        for (int index : votes.values()) {
+            if (index == REROLL_INDEX) {
+                count++;
+            }
+        }
+        return count;
     }
 
     private boolean allVotersVoted() {
@@ -286,8 +354,27 @@ public class VoteService {
         return anyOnline;
     }
 
+    private void reroll() {
+        rerollsLeft--;
+        setOptions(nextOptions);
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            player.sendSystemMessage(Messages.get(languageService.getLanguage(player), Messages.MessageKey.VOTE_REROLLED));
+        }
+        for (UUID voter : voters) {
+            ServerPlayer player = getPlayer(voter);
+            if (player != null) {
+                sendChatOptions(player);
+                openMenu(player);
+            }
+        }
+    }
+
     private void finish() {
         int[] counts = counts();
+        if (canReroll() && VoteRules.rerollWins(counts, rerollVotes())) {
+            reroll();
+            return;
+        }
         int winnerIndex = VoteRules.pickWinner(counts, random);
         Item winner = options.get(winnerIndex);
         closeMenus();
@@ -340,6 +427,22 @@ public class VoteService {
             menu.getContainer().setItem(VoteRules.optionSlot(i, options.size()), item);
         }
 
+        if (canReroll()) {
+            boolean isChosen = chosen != null && chosen == REROLL_INDEX;
+            ItemStack reroll = new ItemStack(Items.ENDER_PEARL);
+            reroll.set(DataComponents.CUSTOM_NAME, Messages.get(lang, Messages.MessageKey.VOTE_REROLL).copy()
+                    .withStyle(style -> style.withBold(isChosen).withItalic(false)));
+            reroll.set(DataComponents.LORE, new ItemLore(List.of(
+                    plain(Messages.get(lang, Messages.MessageKey.VOTE_MENU_VOTES, rerollVotes())),
+                    plain(Messages.get(lang, Messages.MessageKey.VOTE_REROLL_LEFT, rerollsLeft)),
+                    Component.empty(),
+                    plain(Messages.get(lang, isChosen ? Messages.MessageKey.VOTE_MENU_YOUR_CHOICE : Messages.MessageKey.VOTE_MENU_CLICK)))));
+            if (isChosen) {
+                reroll.set(DataComponents.ENCHANTMENT_GLINT_OVERRIDE, true);
+            }
+            menu.getContainer().setItem(REROLL_SLOT, reroll);
+        }
+
         ItemStack timer = new ItemStack(Items.CLOCK, Math.max(1, Math.min(64, secondsLeft)));
         timer.set(DataComponents.CUSTOM_NAME, plain(Messages.get(lang, Messages.MessageKey.VOTE_MENU_TIMER, Math.max(0, secondsLeft))));
         timer.set(DataComponents.LORE, new ItemLore(List.of(plain(Messages.get(lang, Messages.MessageKey.VOTE_MENU_HINT)))));
@@ -370,16 +473,25 @@ public class VoteService {
         MutableComponent line = Component.empty()
                 .append(Messages.get(lang, Messages.MessageKey.VOTE_STARTED, durationSeconds));
         for (int i = 0; i < options.size(); i++) {
-            int optionNumber = i + 1;
-            line.append(Component.literal(" "))
-                    .append(Component.literal("[").withStyle(ChatFormatting.GRAY)
-                            .append(itemName(options.get(i)).withStyle(ChatFormatting.AQUA))
-                            .append(Component.literal("]").withStyle(ChatFormatting.GRAY))
-                            .withStyle(style -> style
-                                    .withHoverEvent(new HoverEvent.ShowText(Messages.get(lang, Messages.MessageKey.VOTE_BUTTON_TOOLTIP)))
-                                    .withClickEvent(new ClickEvent.RunCommand("/lootrush vote " + optionNumber))));
+            line.append(chatButton(itemName(options.get(i)).withStyle(ChatFormatting.AQUA),
+                    Messages.get(lang, Messages.MessageKey.VOTE_BUTTON_TOOLTIP), String.valueOf(i + 1)));
+        }
+        if (canReroll()) {
+            line.append(chatButton(Messages.get(lang, Messages.MessageKey.VOTE_REROLL),
+                    Messages.get(lang, Messages.MessageKey.VOTE_REROLL_TOOLTIP), "reroll"));
         }
         player.sendSystemMessage(line);
+    }
+
+    private Component chatButton(Component label, Component tooltip, String option) {
+        String command = "/lootrush vote " + option + " " + session;
+        return Component.literal(" ")
+                .append(Component.literal("[").withStyle(ChatFormatting.GRAY)
+                        .append(label)
+                        .append(Component.literal("]").withStyle(ChatFormatting.GRAY))
+                        .withStyle(style -> style
+                                .withHoverEvent(new HoverEvent.ShowText(tooltip))
+                                .withClickEvent(new ClickEvent.RunCommand(command))));
     }
 
     private ServerPlayer getPlayer(UUID id) {
@@ -405,9 +517,9 @@ public class VoteService {
 
     /** Vanilla 9x3 chest whose slots cannot be taken; clicks on options are votes. */
     private final class VoteMenu extends ChestMenu {
-        private final long session;
+        private final int session;
 
-        private VoteMenu(int containerId, Inventory inventory, long session) {
+        private VoteMenu(int containerId, Inventory inventory, int session) {
             super(MenuType.GENERIC_9x3, containerId, inventory, new SimpleContainer(MENU_SIZE), 3);
             this.session = session;
         }

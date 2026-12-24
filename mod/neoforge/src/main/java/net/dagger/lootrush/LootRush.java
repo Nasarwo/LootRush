@@ -1,6 +1,7 @@
 package net.dagger.lootrush;
 
 import com.mojang.logging.LogUtils;
+import net.dagger.lootrush.service.RoundSettings;
 import net.dagger.lootrush.service.VoteRules;
 import net.minecraft.server.MinecraftServer;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -10,6 +11,7 @@ import net.neoforged.fml.config.ModConfig;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.server.ServerStartingEvent;
+import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import org.slf4j.Logger;
 
 @Mod(LootRush.MODID)
@@ -37,7 +39,8 @@ public class LootRush {
                 Config.SCATTER_MIN_COORD.get(),
                 Config.SCATTER_MAX_COORD.get(),
                 Config::setBannedItems,
-                new VoteRules.Settings(Config.VOTE_ENABLED.get(), Config.VOTE_SECONDS.get(), Config.VOTE_OPTIONS.get())
+                new VoteRules.Settings(Config.VOTE_ENABLED.get(), Config.VOTE_SECONDS.get(), Config.VOTE_OPTIONS.get(), Config.VOTE_REROLLS.get()),
+                new RoundSettings(Config.REJOIN_SECONDS.get(), Config.RELOCATE_VOTE_MINUTES.get(), Config.RELOCATE_VOTE_SECONDS.get())
         );
         NeoForge.EVENT_BUS.register(gameManager);
         if (server != null) {
@@ -51,6 +54,14 @@ public class LootRush {
         this.server = event.getServer();
         initGameManager();
         gameManager.setServer(server);
+    }
+
+    @SubscribeEvent
+    public void onServerStopped(ServerStoppedEvent event) {
+        if (gameManager != null) {
+            gameManager.onServerStopped();
+        }
+        this.server = null;
     }
 
     @SubscribeEvent

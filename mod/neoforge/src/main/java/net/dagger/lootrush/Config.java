@@ -94,7 +94,9 @@ public class Config {
                     "REGEX:.*mushroom_stem.*",
                     "REGEX:.*amethyst_bud.*",
                     // Explorer maps (26.3+): only from cartographer trades and structure loot.
-                    "REGEX:^minecraft:(?!filled_).*_map$"
+                    "REGEX:^minecraft:(?!filled_).*_map$",
+                    // Copper between fresh and fully oxidized, waxed or not: it takes too long to get.
+                    "REGEX:^minecraft:(waxed_)?(exposed|weathered)_.*"
             ), (java.util.function.Supplier<String>) null, obj -> obj instanceof String);
 
     public static final ModConfigSpec.IntValue SWAP_INTERVAL_SECONDS = BUILDER
@@ -120,6 +122,24 @@ public class Config {
     public static final ModConfigSpec.IntValue VOTE_OPTIONS = BUILDER
             .comment("Number of random items to vote for")
             .defineInRange("vote-options", 3, 2, 5);
+
+    public static final ModConfigSpec.IntValue VOTE_REROLLS = BUILDER
+            .comment("How many times a vote can replace all the items; 0 turns it off.",
+                    "Replacing wins only with more votes than any item.")
+            .defineInRange("vote-rerolls", 3, 0, 10);
+
+    public static final ModConfigSpec.IntValue REJOIN_SECONDS = BUILDER
+            .comment("Seconds a participant who left has to come back; after that they are out and spectate")
+            .defineInRange("rejoin-seconds", 300, 0, 3600);
+
+    public static final ModConfigSpec.IntValue RELOCATE_VOTE_MINUTES = BUILDER
+            .comment("How often, in minutes of a round, to vote for new locations; 0 turns it off.",
+                    "Needs more than half of the participants, items are kept.")
+            .defineInRange("relocate-vote-minutes", 30, 0, 600);
+
+    public static final ModConfigSpec.IntValue RELOCATE_VOTE_SECONDS = BUILDER
+            .comment("Duration of the vote for new locations in seconds")
+            .defineInRange("relocate-vote-seconds", 60, 10, 300);
 
     public static void setBannedItems(List<String> entries) {
         BANNED_ITEMS.set(new ArrayList<>(entries));

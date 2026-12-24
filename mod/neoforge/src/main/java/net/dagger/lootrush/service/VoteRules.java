@@ -6,15 +6,17 @@ import java.util.Random;
 
 /** Pure item vote rules, kept free of Minecraft classes so they can be unit tested. */
 public final class VoteRules {
-    public record Settings(boolean enabled, int seconds, int options) {
+    public record Settings(boolean enabled, int seconds, int options, int rerolls) {
         public static final int MIN_SECONDS = 5;
         public static final int MAX_SECONDS = 300;
         public static final int MIN_OPTIONS = 2;
         public static final int MAX_OPTIONS = 5;
+        public static final int MAX_REROLLS = 10;
 
         public Settings {
             seconds = Math.max(MIN_SECONDS, Math.min(MAX_SECONDS, seconds));
             options = Math.max(MIN_OPTIONS, Math.min(MAX_OPTIONS, options));
+            rerolls = Math.max(0, Math.min(MAX_REROLLS, rerolls));
         }
     }
 
@@ -34,6 +36,16 @@ public final class VoteRules {
             }
         }
         return leaders.get(random.nextInt(leaders.size()));
+    }
+
+    /** Whether to replace the items: strictly more votes than any item, so ties keep the items. */
+    public static boolean rerollWins(int[] counts, int rerollVotes) {
+        for (int count : counts) {
+            if (count >= rerollVotes) {
+                return false;
+            }
+        }
+        return rerollVotes > 0;
     }
 
     /** Menu slot of option {@code index} out of {@code count}: centered in the middle row, one slot apart. */

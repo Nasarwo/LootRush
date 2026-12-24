@@ -9,6 +9,8 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class VoteServiceTest {
 
@@ -54,12 +56,22 @@ class VoteServiceTest {
 
     @Test
     void settingsAreClamped() {
-        VoteService.Settings low = new VoteService.Settings(true, 1, 1);
-        VoteService.Settings high = new VoteService.Settings(true, 1000, 10);
+        VoteService.Settings low = new VoteService.Settings(true, 1, 1, -1);
+        VoteService.Settings high = new VoteService.Settings(true, 1000, 10, 100);
 
         assertEquals(VoteService.Settings.MIN_SECONDS, low.seconds());
         assertEquals(VoteService.Settings.MIN_OPTIONS, low.options());
         assertEquals(VoteService.Settings.MAX_SECONDS, high.seconds());
         assertEquals(VoteService.Settings.MAX_OPTIONS, high.options());
+        assertEquals(0, low.rerolls());
+        assertEquals(VoteService.Settings.MAX_REROLLS, high.rerolls());
+    }
+
+    @Test
+    void rerollNeedsMoreVotesThanAnyItem() {
+        assertTrue(VoteService.rerollWins(new int[]{1, 0, 1}, 2));
+        assertTrue(VoteService.rerollWins(new int[]{0, 0, 0}, 1));
+        assertFalse(VoteService.rerollWins(new int[]{2, 0, 0}, 2));
+        assertFalse(VoteService.rerollWins(new int[]{0, 0, 0}, 0));
     }
 }

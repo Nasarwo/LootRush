@@ -34,6 +34,15 @@ public class RoleService {
         }
     }
 
+    /** For a player who is offline: the game mode is applied when they join. */
+    public void markSpectator(UUID playerId) {
+        playerRoles.put(playerId, Role.SPECTATOR);
+    }
+
+    public void clear() {
+        playerRoles.clear();
+    }
+
     public void prepareSpectators(Collection<? extends ServerPlayer> spectators) {
         for (ServerPlayer spectator : spectators) {
             spectator.setGameMode(GameType.SPECTATOR);

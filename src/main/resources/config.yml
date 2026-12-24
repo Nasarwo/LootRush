@@ -22,6 +22,21 @@ vote-seconds: 30
 # vote-options: Сколько случайных предметов предлагать, 2–5 (по умолчанию 3).
 vote-options: 3
 
+# vote-rerolls: Сколько раз за голосование можно заменить все предметы, 0–10 (по умолчанию 3, 0 — отключить).
+# Замена побеждает, только если набрала больше голосов, чем любой предмет.
+vote-rerolls: 3
+
+# rejoin-seconds: Сколько секунд вышедший участник может вернуться в раунд, 0–3600 (по умолчанию 300 = 5 минут).
+# Не вернулся вовремя — выбывает и заходит уже наблюдателем.
+rejoin-seconds: 300
+
+# relocate-vote-minutes: Раз в сколько минут раунда предлагать голосование за новые локации, 0–600
+# (по умолчанию 30, 0 — отключить). Нужно больше половины участников раунда, вещи сохраняются.
+relocate-vote-minutes: 30
+
+# relocate-vote-seconds: Длительность этого голосования в секундах, 10–300 (по умолчанию 60).
+relocate-vote-seconds: 60
+
 banned-items:
   - STRUCTURE_BLOCK
   - JIGSAW
@@ -105,3 +120,5 @@ banned-items:
   - REGEX:.*AMETHYST_BUD.*
   # Explorer maps (26.3+): only from cartographer trades and structure loot. FILLED_MAP stays allowed.
   - REGEX:^(?!FILLED_).*_MAP$
+  # Copper between fresh and fully oxidized, waxed or not: it takes too long to get.
+  - REGEX:^(WAXED_)?(EXPOSED|WEATHERED)_.*

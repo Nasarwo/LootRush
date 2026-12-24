@@ -12,7 +12,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -35,9 +35,14 @@ public class TeleportService {
 	private final int maxScatterCoord;
 	private static final int MIN_PLAYER_DISTANCE = 10000;
 	private static final int SAFE_LOCATION_ATTEMPTS = 256;
+	/** Chunks to preload around each location; twice as far in the second pass. */
+	private static final int START_NEAR_RADIUS = 6;
+	private static final int RELOCATION_NEAR_RADIUS = 3;
 	private final JavaPlugin plugin;
 	private final LanguageService languageService;
-	private final Consumer<Component> participantBroadcast;
+	private final ProtectionService protectionService;
+	private final Predicate<UUID> stillPlaying;
+	private final Map<UUID, PendingTeleport> pendingTeleports = new HashMap<>();
 	private final Random random = new Random();
 	private final Map<LanguageService.Language, BossBar> currentBossBars = new HashMap<>();
 	private volatile boolean cancelled = false;
@@ -64,23 +69,25 @@ public class TeleportService {
 			Material.WITHER_ROSE
 	);
 
-	public TeleportService(JavaPlugin plugin, LanguageService languageService, Consumer<Component> participantBroadcast, int minScatterCoord, int maxScatterCoord) {
+	public TeleportService(JavaPlugin plugin, LanguageService languageService, ProtectionService protectionService, Predicate<UUID> stillPlaying,
+			int minScatterCoord, int maxScatterCoord) {
 		this.plugin = plugin;
 		this.languageService = languageService;
-		this.participantBroadcast = participantBroadcast;
+		this.protectionService = protectionService;
+		this.stillPlaying = stillPlaying;
 		this.minScatterCoord = minScatterCoord;
 		this.maxScatterCoord = maxScatterCoord;
 	}
 
-	public CompletableFuture<Void> scatterPlayers(List<Player> players) {
-		return scatterPlayers(players, CompletableFuture.completedFuture(null));
-	}
-
 	/**
 	 * Finds locations and preloads chunks right away, but teleports players only after
-	 * {@code beforeTeleport} completes (for example, when the item vote ends).
+	 * {@code beforeTeleport} completes (for example, when the item vote ends). Locations are
+	 * always in the overworld. Members who are offline by then get theirs from
+	 * {@link #deliverPending} when they come back.
+	 *
+	 * @param relocation the round is already running: keep inventories, search quietly and load fewer chunks
 	 */
-	public CompletableFuture<Void> scatterPlayers(List<Player> players, CompletableFuture<?> beforeTeleport) {
+	public CompletableFuture<Void> scatterPlayers(List<ParticipantTracker.Member> members, CompletableFuture<?> beforeTeleport, boolean relocation) {
 		cancelled = true;
 		clearBossBar();
 		for (CompletableFuture<?> operation : activeOperations) {
@@ -90,9 +97,9 @@ public class TeleportService {
 		}
 		activeOperations.clear();
 		cancelled = false;
-		Map<LanguageService.Language, BossBar> scatterBars = createScatterBossBar(players, players.size());
+		Map<LanguageService.Language, BossBar> scatterBars = createScatterBossBar(onlinePlayers(members), members.size());
 		currentBossBars.putAll(scatterBars);
-		CompletableFuture<Void> mainFuture = teleportPlayers(players, scatterBars, beforeTeleport);
+		CompletableFuture<Void> mainFuture = teleportPlayers(new Scatter(List.copyOf(members), relocation, scatterBars), beforeTeleport);
 		trackOperation(mainFuture);
 		return mainFuture.whenComplete((ignored, throwable) -> {
 			hideScatterBossBar(scatterBars, throwable == null && !cancelled);
@@ -109,13 +116,20 @@ public class TeleportService {
 		});
 	}
 
-	private CompletableFuture<Void> teleportPlayers(List<Player> players, Map<LanguageService.Language, BossBar> scatterBars,
-			CompletableFuture<?> beforeTeleport) {
-		if (players.isEmpty() || cancelled) {
+	/** Teleports a participant who was offline when the others were teleported. */
+	public void deliverPending(Player player) {
+		PendingTeleport pending = pendingTeleports.remove(player.getUniqueId());
+		if (pending != null) {
+			deliver(player, pending.location(), pending.clearInventory());
+		}
+	}
+
+	private CompletableFuture<Void> teleportPlayers(Scatter scatter, CompletableFuture<?> beforeTeleport) {
+		if (scatter.members().isEmpty() || cancelled) {
 			return CompletableFuture.completedFuture(null);
 		}
 
-		CompletableFuture<List<PlayerScatterTarget>> targetsFuture = prepareScatterTargets(players, new ArrayList<>(), 0, scatterBars);
+		CompletableFuture<List<PlayerScatterTarget>> targetsFuture = prepareScatterTargets(scatter, new ArrayList<>(), 0);
 		trackOperation(targetsFuture);
 		return targetsFuture.thenCompose(targets -> {
 			if (cancelled) {
@@ -125,21 +139,12 @@ public class TeleportService {
 			List<PlayerScatterTarget> targetsList = new ArrayList<>(targets);
 
 			Bukkit.getScheduler().runTask(plugin, () -> {
-				if (cancelled) {
-					return;
-				}
-				for (PlayerScatterTarget target : targetsList) {
-					Player player = Bukkit.getPlayer(target.playerId());
-					if (player != null && player.isOnline()) {
-						LanguageService.Language lang = languageService.getLanguage(player);
-						if (debugEnabled) {
-							player.sendMessage(Messages.get(lang, Messages.MessageKey.LOADING_CHUNKS));
-						}
-					}
+				if (!cancelled && debugEnabled) {
+					tell(scatter, Messages.MessageKey.LOADING_CHUNKS);
 				}
 			});
 
-			CompletableFuture<Void> chunksFuture = preloadAllChunksParallel(targetsList, targetsList);
+			CompletableFuture<Void> chunksFuture = preloadAllChunksParallel(targetsList, scatter.relocation());
 			trackOperation(chunksFuture);
 			CompletableFuture<Void> readyFuture = chunksFuture.thenCompose(ignored -> beforeTeleport.thenApply(result -> (Void) null));
 			return readyFuture.thenRun(() -> Bukkit.getScheduler().runTask(plugin, () -> {
@@ -148,36 +153,17 @@ public class TeleportService {
 				}
 
 				for (PlayerScatterTarget target : targetsList) {
-					Player player = Bukkit.getPlayer(target.playerId());
-					if (player == null || !player.isOnline()) {
+					if (!stillPlaying.test(target.playerId())) {
 						continue;
 					}
-
-					plugin.getLogger().info(String.format("[LootRush] Teleporting %s to %.1f %.1f %.1f",
-							player.getName(), target.location().getX(), target.location().getY(), target.location().getZ()));
-					player.teleport(target.location());
-					player.getInventory().clear();
-					player.getInventory().setArmorContents(new org.bukkit.inventory.ItemStack[] { null, null, null, null });
-					player.getInventory().setItemInOffHand(null);
-					player.setRespawnLocation(target.location());
-
-					refreshChunksForPlayer(player, target.location());
-
-					Bukkit.getScheduler().runTaskLater(plugin, () -> {
-						if (player.isOnline() && !cancelled) {
-							player.setInvulnerable(true);
-							player.setNoDamageTicks(Integer.MAX_VALUE);
-							Bukkit.getScheduler().runTaskLater(plugin, () -> {
-								if (player.isOnline() && !cancelled) {
-									player.setInvulnerable(false);
-									player.setNoDamageTicks(20);
-								}
-							}, 500L);
-						}
-					}, 1L);
-
-					LanguageService.Language lang = languageService.getLanguage(player);
-					player.sendMessage(Messages.get(lang, Messages.MessageKey.TELEPORTED_TO, formatLocation(target.location())));
+					boolean clearInventory = !scatter.relocation();
+					Player player = Bukkit.getPlayer(target.playerId());
+					if (player == null) {
+						pendingTeleports.merge(target.playerId(), new PendingTeleport(target.location(), clearInventory),
+								(old, latest) -> new PendingTeleport(latest.location(), old.clearInventory() || latest.clearInventory()));
+						continue;
+					}
+					deliver(player, target.location(), clearInventory);
 				}
 			})).whenComplete((ignored, throwable) -> {
 				activeOperations.remove(chunksFuture);
@@ -187,23 +173,43 @@ public class TeleportService {
 		});
 	}
 
-	private CompletableFuture<List<PlayerScatterTarget>> prepareScatterTargets(List<Player> players, List<PlayerScatterTarget> accumulator, int index,
-			Map<LanguageService.Language, BossBar> scatterBars) {
-		if (cancelled || index >= players.size()) {
+	private void deliver(Player player, Location location, boolean clearInventory) {
+		plugin.getLogger().info(String.format("[LootRush] Teleporting %s to %.1f %.1f %.1f",
+				player.getName(), location.getX(), location.getY(), location.getZ()));
+		if (clearInventory) {
+			player.getInventory().clear();
+			player.getInventory().setArmorContents(new org.bukkit.inventory.ItemStack[] { null, null, null, null });
+			player.getInventory().setItemInOffHand(null);
+		}
+		// Forced: there is no bed at this location, without it the player would respawn at the world spawn.
+		player.setRespawnLocation(location, true);
+		LanguageService.Language lang = languageService.getLanguage(player);
+		player.sendMessage(Messages.get(lang, Messages.MessageKey.TELEPORTED_TO, formatLocation(location)));
+		if (player.isDead()) {
+			// Cannot be teleported now, but will respawn at the new location.
+			return;
+		}
+		player.leaveVehicle();
+		player.teleport(location);
+		player.setFallDistance(0f);
+		refreshChunksForPlayer(player, location);
+		protectionService.protect(player);
+	}
+
+	private CompletableFuture<List<PlayerScatterTarget>> prepareScatterTargets(Scatter scatter, List<PlayerScatterTarget> accumulator, int index) {
+		int total = scatter.members().size();
+		if (cancelled || index >= total) {
 			return CompletableFuture.completedFuture(new ArrayList<>(accumulator));
 		}
 
-		Player player = players.get(index);
-		for (Player participant : players) {
-			LanguageService.Language participantLang = languageService.getLanguage(participant);
-			participant.sendMessage(Messages.get(participantLang, Messages.MessageKey.SEARCHING_LOCATION, player.getName()));
-		}
-		updateScatterBossBar(scatterBars, accumulator.size(), players.size(), player.getName(), true);
+		ParticipantTracker.Member member = scatter.members().get(index);
+		tellProgress(scatter, Messages.MessageKey.SEARCHING_LOCATION, member.name());
+		updateScatterBossBar(scatter.bossBars(), accumulator.size(), total);
 		List<Location> existingLocations = accumulator.stream()
 				.map(PlayerScatterTarget::location)
 				.toList();
 
-		CompletableFuture<Location> locationFuture = findRandomLocationAsync(player.getWorld(), existingLocations, player.getName(), players);
+		CompletableFuture<Location> locationFuture = findRandomLocationAsync(scatter, Bukkit.getWorlds().get(0), existingLocations, member.name());
 		trackOperation(locationFuture);
 		return locationFuture.thenCompose(location -> {
 			if (cancelled) {
@@ -211,17 +217,14 @@ public class TeleportService {
 				return CompletableFuture.completedFuture(new ArrayList<>(accumulator));
 			}
 
-			for (Player participant : players) {
-				LanguageService.Language participantLang = languageService.getLanguage(participant);
-				if (debugEnabled) {
-					participant.sendMessage(Messages.get(participantLang, Messages.MessageKey.LOCATION_FOUND, player.getName(), formatLocation(location)));
-				} else {
-					participant.sendMessage(Messages.get(participantLang, Messages.MessageKey.LOCATION_FOUND_BRIEF, player.getName()));
-				}
+			if (debugEnabled) {
+				tell(scatter, Messages.MessageKey.LOCATION_FOUND, member.name(), formatLocation(location));
+			} else {
+				tellProgress(scatter, Messages.MessageKey.LOCATION_FOUND_BRIEF, member.name());
 			}
-			accumulator.add(new PlayerScatterTarget(player.getUniqueId(), location));
-			updateScatterBossBar(scatterBars, accumulator.size(), players.size(), player.getName(), false);
-			CompletableFuture<List<PlayerScatterTarget>> nextFuture = prepareScatterTargets(players, accumulator, index + 1, scatterBars);
+			accumulator.add(new PlayerScatterTarget(member.id(), location));
+			updateScatterBossBar(scatter.bossBars(), accumulator.size(), total);
+			CompletableFuture<List<PlayerScatterTarget>> nextFuture = prepareScatterTargets(scatter, accumulator, index + 1);
 			nextFuture.whenComplete((ignored, throwable) -> {
 				activeOperations.remove(locationFuture);
 			});
@@ -229,15 +232,15 @@ public class TeleportService {
 		});
 	}
 
-	private CompletableFuture<Location> findRandomLocationAsync(World world, List<Location> existingLocations, String playerName, List<Player> participants) {
+	private CompletableFuture<Location> findRandomLocationAsync(Scatter scatter, World world, List<Location> existingLocations, String playerName) {
 		CompletableFuture<Location> future = new CompletableFuture<>();
 		trackOperation(future);
-		findRandomLocationAttempt(world, existingLocations, future, 0, playerName, participants);
+		findRandomLocationAttempt(scatter, world, existingLocations, future, 0, playerName);
 		return future;
 	}
 
-	private void findRandomLocationAttempt(World world, List<Location> existingLocations, CompletableFuture<Location> future, int attempt,
-			String playerName, List<Player> participants) {
+	private void findRandomLocationAttempt(Scatter scatter, World world, List<Location> existingLocations, CompletableFuture<Location> future,
+			int attempt, String playerName) {
 		if (cancelled || future.isDone()) {
 			if (cancelled && !future.isDone()) {
 				Bukkit.getScheduler().runTask(plugin, () -> future.cancel(false));
@@ -260,15 +263,8 @@ public class TeleportService {
 		int z = randomCoordinate();
 
 		if (!isFarEnough(x, z, world, existingLocations)) {
-			if (!cancelled && participants != null) {
-				for (Player participant : participants) {
-					if (participant != null && participant.isOnline()) {
-						LanguageService.Language participantLang = languageService.getLanguage(participant);
-						participant.sendMessage(Messages.get(participantLang, Messages.MessageKey.ATTEMPT_TOO_CLOSE, attempt + 1, playerName, x, z));
-					}
-				}
-			}
-			findRandomLocationAttempt(world, existingLocations, future, attempt + 1, playerName, participants);
+			tellProgress(scatter, Messages.MessageKey.ATTEMPT_TOO_CLOSE, attempt + 1, playerName, x, z);
+			findRandomLocationAttempt(scatter, world, existingLocations, future, attempt + 1, playerName);
 			return;
 		}
 
@@ -287,20 +283,13 @@ public class TeleportService {
 					return;
 				}
 
+				LanguageService.Language defaultLang = languageService.getDefaultLanguage();
 				int floorY = world.getHighestBlockYAt(x, z, HeightMap.MOTION_BLOCKING_NO_LEAVES);
 				if (floorY <= world.getMinHeight()) {
-					LanguageService.Language defaultLang = languageService.getDefaultLanguage();
-					String message = Messages.getString(defaultLang, Messages.MessageKey.ATTEMPT_Y_TOO_LOW, attempt + 1, playerName, x, z);
-					plugin.getLogger().info("[LootRush] " + message);
-					if (participants != null) {
-						for (Player participant : participants) {
-							if (participant != null && participant.isOnline()) {
-								LanguageService.Language participantLang = languageService.getLanguage(participant);
-								participant.sendMessage(Messages.get(participantLang, Messages.MessageKey.ATTEMPT_Y_TOO_LOW, attempt + 1, playerName, x, z));
-							}
-						}
-					}
-					findRandomLocationAttempt(world, existingLocations, future, attempt + 1, playerName, participants);
+					plugin.getLogger().info("[LootRush] "
+							+ Messages.getString(defaultLang, Messages.MessageKey.ATTEMPT_Y_TOO_LOW, attempt + 1, playerName, x, z));
+					tellProgress(scatter, Messages.MessageKey.ATTEMPT_Y_TOO_LOW, attempt + 1, playerName, x, z);
+					findRandomLocationAttempt(scatter, world, existingLocations, future, attempt + 1, playerName);
 					return;
 				}
 
@@ -311,17 +300,10 @@ public class TeleportService {
 
 				if (isSafeFloor(floor) && isPassable(feet) && isPassable(head)) {
 					if (debugEnabled) {
-						LanguageService.Language defaultLang = languageService.getDefaultLanguage();
-						String message = Messages.getString(defaultLang, Messages.MessageKey.ATTEMPT_LOCATION_FOUND, attempt + 1, playerName, x, feetY, z);
-						plugin.getLogger().info("[LootRush] " + message + " on block " + floor.getType());
-						if (!cancelled && participants != null) {
-							for (Player participant : participants) {
-								if (participant != null && participant.isOnline()) {
-									LanguageService.Language participantLang = languageService.getLanguage(participant);
-									participant.sendMessage(Messages.get(participantLang, Messages.MessageKey.ATTEMPT_LOCATION_FOUND, attempt + 1, playerName, x, feetY, z));
-								}
-							}
-						}
+						plugin.getLogger().info("[LootRush] "
+								+ Messages.getString(defaultLang, Messages.MessageKey.ATTEMPT_LOCATION_FOUND, attempt + 1, playerName, x, feetY, z)
+								+ " on block " + floor.getType());
+						tell(scatter, Messages.MessageKey.ATTEMPT_LOCATION_FOUND, attempt + 1, playerName, x, feetY, z);
 					}
 					Location finalLocation = new Location(world, x + 0.5, feetY, z + 0.5);
 					preloadSurroundingChunks(world, chunkX, chunkZ).whenComplete((ignored, ex) -> {
@@ -340,42 +322,53 @@ public class TeleportService {
 						}
 					});
 				} else {
-					LanguageService.Language defaultLang = languageService.getDefaultLanguage();
 					if (debugEnabled) {
-						String message = Messages.getString(defaultLang, Messages.MessageKey.ATTEMPT_UNSAFE_BLOCKS, attempt + 1, playerName, x, feetY, z, floor.getType(), feet.getType(), head.getType());
-						plugin.getLogger().info("[LootRush] " + message);
-						if (!cancelled && participants != null) {
-							for (Player participant : participants) {
-								if (participant != null && participant.isOnline()) {
-									LanguageService.Language participantLang = languageService.getLanguage(participant);
-									participant.sendMessage(Messages.get(participantLang, Messages.MessageKey.ATTEMPT_UNSAFE_BLOCKS, attempt + 1, playerName, x, feetY, z, floor.getType(), feet.getType(), head.getType()));
-								}
-							}
-						}
+						Object[] details = { attempt + 1, playerName, x, feetY, z, floor.getType(), feet.getType(), head.getType() };
+						plugin.getLogger().info("[LootRush] " + Messages.getString(defaultLang, Messages.MessageKey.ATTEMPT_UNSAFE_BLOCKS, details));
+						tell(scatter, Messages.MessageKey.ATTEMPT_UNSAFE_BLOCKS, details);
 					}
-					findRandomLocationAttempt(world, existingLocations, future, attempt + 1, playerName, participants);
+					findRandomLocationAttempt(scatter, world, existingLocations, future, attempt + 1, playerName);
 				}
 			});
 		}).exceptionally(ex -> {
 			if (!cancelled) {
 				plugin.getLogger().warning("Ошибка загрузки чанка для телепорта: " + ex.getMessage());
-				if (participants != null) {
-					for (Player participant : participants) {
-						if (participant != null && participant.isOnline()) {
-							LanguageService.Language participantLang = languageService.getLanguage(participant);
-							participant.sendMessage(Messages.get(participantLang, Messages.MessageKey.CHUNK_LOAD_ERROR, ex.getMessage()));
-						}
-					}
-				}
+				tellProgress(scatter, Messages.MessageKey.CHUNK_LOAD_ERROR, ex.getMessage());
 			}
 			if (!cancelled && !future.isDone()) {
-				findRandomLocationAttempt(world, existingLocations, future, attempt + 1, playerName, participants);
+				findRandomLocationAttempt(scatter, world, existingLocations, future, attempt + 1, playerName);
 			}
 			return null;
 		});
 	}
 
-	private CompletableFuture<Void> preloadAllChunksParallel(List<PlayerScatterTarget> targets, List<PlayerScatterTarget> allTargets) {
+	private static List<Player> onlinePlayers(List<ParticipantTracker.Member> members) {
+		List<Player> players = new ArrayList<>();
+		for (ParticipantTracker.Member member : members) {
+			Player player = Bukkit.getPlayer(member.id());
+			if (player != null) {
+				players.add(player);
+			}
+		}
+		return players;
+	}
+
+	private void tell(Scatter scatter, Messages.MessageKey key, Object... args) {
+		for (Player player : onlinePlayers(scatter.members())) {
+			player.sendMessage(Messages.get(languageService.getLanguage(player), key, args));
+		}
+	}
+
+	/** Search details are useful while waiting for the start, but only flood the chat during a round. */
+	private void tellProgress(Scatter scatter, Messages.MessageKey key, Object... args) {
+		if (!scatter.relocation() || debugEnabled) {
+			tell(scatter, key, args);
+		}
+	}
+
+	private CompletableFuture<Void> preloadAllChunksParallel(List<PlayerScatterTarget> targets, boolean relocation) {
+		int nearRadius = relocation ? RELOCATION_NEAR_RADIUS : START_NEAR_RADIUS;
+		int farRadius = nearRadius * 2;
 		if (cancelled || targets.isEmpty()) {
 			return CompletableFuture.completedFuture(null);
 		}
@@ -390,8 +383,8 @@ public class TeleportService {
 			int chunkZ = loc.getBlockZ() >> 4;
 			World world = loc.getWorld();
 
-			for (int dx = -6; dx <= 6; dx++) {
-				for (int dz = -6; dz <= 6; dz++) {
+			for (int dx = -nearRadius; dx <= nearRadius; dx++) {
+				for (int dz = -nearRadius; dz <= nearRadius; dz++) {
 					int cx = chunkX + dx;
 					int cz = chunkZ + dz;
 					String key = world.getName() + ":" + cx + ":" + cz;
@@ -400,9 +393,9 @@ public class TeleportService {
 				}
 			}
 
-			for (int dx = -12; dx <= 12; dx++) {
-				for (int dz = -12; dz <= 12; dz++) {
-					if (Math.abs(dx) <= 6 && Math.abs(dz) <= 6) {
+			for (int dx = -farRadius; dx <= farRadius; dx++) {
+				for (int dz = -farRadius; dz <= farRadius; dz++) {
+					if (Math.abs(dx) <= nearRadius && Math.abs(dz) <= nearRadius) {
 						continue;
 					}
 					int cx = chunkX + dx;
@@ -424,7 +417,7 @@ public class TeleportService {
 			}
 			updateLoadingBossBar(0, totalChunks);
 			if (debugEnabled) {
-				for (PlayerScatterTarget target : allTargets) {
+				for (PlayerScatterTarget target : targets) {
 					Player player = Bukkit.getPlayer(target.playerId());
 					if (player != null && player.isOnline()) {
 						LanguageService.Language playerLang = languageService.getLanguage(player);
@@ -455,7 +448,7 @@ public class TeleportService {
 								nearChunkCounter[0]++;
 								updateLoadingBossBar(nearChunkCounter[0] + farChunkCounter[0], totalChunks);
 								if (debugEnabled) {
-									for (PlayerScatterTarget target : allTargets) {
+									for (PlayerScatterTarget target : targets) {
 										Player player = Bukkit.getPlayer(target.playerId());
 										if (player != null && player.isOnline()) {
 											LanguageService.Language playerLang = languageService.getLanguage(player);
@@ -487,7 +480,7 @@ public class TeleportService {
 						requestChunkLoad(world, chunkX, chunkZ);
 					}
 
-					for (PlayerScatterTarget target : allTargets) {
+					for (PlayerScatterTarget target : targets) {
 						Player player = Bukkit.getPlayer(target.playerId());
 						if (player != null && player.isOnline()) {
 							LanguageService.Language playerLang = languageService.getLanguage(player);
@@ -523,7 +516,7 @@ public class TeleportService {
 										farChunkCounter[0]++;
 										updateLoadingBossBar(nearChunkCounter[0] + farChunkCounter[0], totalChunks);
 										if (debugEnabled) {
-											for (PlayerScatterTarget target : allTargets) {
+											for (PlayerScatterTarget target : targets) {
 												Player player = Bukkit.getPlayer(target.playerId());
 												if (player != null && player.isOnline()) {
 													LanguageService.Language playerLang = languageService.getLanguage(player);
@@ -556,7 +549,7 @@ public class TeleportService {
 								requestChunkLoad(world, chunkX, chunkZ);
 							}
 
-						for (PlayerScatterTarget target : allTargets) {
+						for (PlayerScatterTarget target : targets) {
 								Player player = Bukkit.getPlayer(target.playerId());
 								if (player != null && player.isOnline()) {
 									LanguageService.Language playerLang = languageService.getLanguage(player);
@@ -700,7 +693,7 @@ public class TeleportService {
 		return bars;
 	}
 
-	private void updateScatterBossBar(Map<LanguageService.Language, BossBar> bossBars, int ready, int total, String playerName, boolean searching) {
+	private void updateScatterBossBar(Map<LanguageService.Language, BossBar> bossBars, int ready, int total) {
 		if (bossBars == null || total <= 0) {
 			return;
 		}
@@ -797,6 +790,7 @@ public class TeleportService {
 
 	public void cancel() {
 		cancelled = true;
+		pendingTeleports.clear();
 		clearBossBar();
 		for (CompletableFuture<?> operation : activeOperations) {
 			if (operation != null && !operation.isDone()) {
@@ -808,6 +802,12 @@ public class TeleportService {
 
 	private String formatLocation(Location location) {
 		return "(" + location.getBlockX() + ", " + location.getBlockY() + ", " + location.getBlockZ() + ")";
+	}
+
+	private record Scatter(List<ParticipantTracker.Member> members, boolean relocation, Map<LanguageService.Language, BossBar> bossBars) {
+	}
+
+	private record PendingTeleport(Location location, boolean clearInventory) {
 	}
 
 	private record PlayerScatterTarget(UUID playerId, Location location) {

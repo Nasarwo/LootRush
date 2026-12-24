@@ -1,14 +1,15 @@
 package net.dagger.lootrush;
 
+import net.dagger.lootrush.service.RoundSettings;
 import net.dagger.lootrush.service.VoteRules;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
+import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.fabricmc.fabric.api.event.player.UseItemCallback;
-import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionResult;
@@ -55,15 +56,16 @@ public class LootRush implements ModInitializer {
 			}
 		});
 
-		ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
+		ServerPlayerEvents.JOIN.register(player -> {
 			if (gameManager != null) {
-				gameManager.onPlayerJoin(handler.getPlayer());
+				gameManager.onPlayerJoin(player);
 			}
 		});
 
-		ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
+		// Runs before the player is saved, unlike the network disconnect event.
+		ServerPlayerEvents.LEAVE.register(player -> {
 			if (gameManager != null) {
-				gameManager.onPlayerQuit(handler.getPlayer());
+				gameManager.onPlayerQuit(player);
 			}
 		});
 
@@ -103,7 +105,8 @@ public class LootRush implements ModInitializer {
 				config.scatterMinCoord,
 				config.scatterMaxCoord,
 				config::setBannedItems,
-				new VoteRules.Settings(config.voteEnabled, config.voteSeconds, config.voteOptions));
+				new VoteRules.Settings(config.voteEnabled, config.voteSeconds, config.voteOptions, config.voteRerolls),
+				new RoundSettings(config.rejoinSeconds, config.relocateVoteMinutes, config.relocateVoteSeconds));
 		if (server != null) {
 			gameManager.setServer(server);
 		}

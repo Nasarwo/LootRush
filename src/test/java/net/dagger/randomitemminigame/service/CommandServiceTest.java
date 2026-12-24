@@ -23,7 +23,7 @@ class CommandServiceTest {
 
     private static CommandService serviceCounting(AtomicInteger start, AtomicInteger stop, AtomicInteger status,
             AtomicInteger skip, AtomicInteger debug, AtomicInteger role, AtomicInteger lang,
-            AtomicInteger banlist, AtomicInteger vote) {
+            AtomicInteger banlist, AtomicInteger vote, AtomicInteger relocate) {
         return new CommandService(
                 new LanguageService(),
                 sender -> start.incrementAndGet(),
@@ -35,6 +35,7 @@ class CommandServiceTest {
                 args -> lang.incrementAndGet(),
                 args -> banlist.incrementAndGet(),
                 args -> vote.incrementAndGet(),
+                args -> relocate.incrementAndGet(),
                 List::of
         );
     }
@@ -50,9 +51,10 @@ class CommandServiceTest {
         AtomicInteger langCalled = new AtomicInteger();
         AtomicInteger banlistCalled = new AtomicInteger();
         AtomicInteger voteCalled = new AtomicInteger();
+        AtomicInteger relocateCalled = new AtomicInteger();
 
         CommandService service = serviceCounting(startCalled, stopCalled, statusCalled, skipCalled, debugCalled,
-                roleCalled, langCalled, banlistCalled, voteCalled);
+                roleCalled, langCalled, banlistCalled, voteCalled, relocateCalled);
 
         CommandSender sender = mockSender(true);
         Command command = Mockito.mock(Command.class);
@@ -66,6 +68,7 @@ class CommandServiceTest {
         assertTrue(service.execute(sender, command, "lr", new String[]{"lang", "ru"}));
         assertTrue(service.execute(sender, command, "lr", new String[]{"banlist"}));
         assertTrue(service.execute(sender, command, "lr", new String[]{"vote", "1"}));
+        assertTrue(service.execute(sender, command, "lr", new String[]{"relocate", "yes"}));
 
         assertEquals(1, startCalled.get());
         assertEquals(1, stopCalled.get());
@@ -76,15 +79,17 @@ class CommandServiceTest {
         assertEquals(1, langCalled.get());
         assertEquals(1, banlistCalled.get());
         assertEquals(1, voteCalled.get());
+        assertEquals(1, relocateCalled.get());
     }
 
     @Test
-    void nonAdminCanOnlyVote() {
+    void nonAdminCanOnlyUseVotes() {
         AtomicInteger startCalled = new AtomicInteger();
         AtomicInteger voteCalled = new AtomicInteger();
+        AtomicInteger relocateCalled = new AtomicInteger();
         AtomicInteger other = new AtomicInteger();
 
-        CommandService service = serviceCounting(startCalled, other, other, other, other, other, other, other, voteCalled);
+        CommandService service = serviceCounting(startCalled, other, other, other, other, other, other, other, voteCalled, relocateCalled);
 
         CommandSender sender = mockSender(false);
         Command command = Mockito.mock(Command.class);
@@ -92,16 +97,18 @@ class CommandServiceTest {
         assertTrue(service.execute(sender, command, "lr", new String[]{"start"}));
         assertTrue(service.execute(sender, command, "lr", new String[]{"banlist", "add", "DIRT"}));
         assertTrue(service.execute(sender, command, "lr", new String[]{"vote"}));
+        assertTrue(service.execute(sender, command, "lr", new String[]{"relocate", "no"}));
 
         assertEquals(0, startCalled.get());
         assertEquals(0, other.get());
         assertEquals(1, voteCalled.get());
+        assertEquals(1, relocateCalled.get());
     }
 
     @Test
     void tabCompleteReturnsCoreSubcommandsForAdmin() {
         AtomicInteger unused = new AtomicInteger();
-        CommandService service = serviceCounting(unused, unused, unused, unused, unused, unused, unused, unused, unused);
+        CommandService service = serviceCounting(unused, unused, unused, unused, unused, unused, unused, unused, unused, unused);
 
         List<String> result = service.onTabComplete(mockSender(true), Mockito.mock(Command.class), "lr", new String[]{"s"});
 
@@ -110,13 +117,13 @@ class CommandServiceTest {
     }
 
     @Test
-    void tabCompleteShowsOnlyVoteForPlayers() {
+    void tabCompleteShowsOnlyVotesForPlayers() {
         AtomicInteger unused = new AtomicInteger();
-        CommandService service = serviceCounting(unused, unused, unused, unused, unused, unused, unused, unused, unused);
+        CommandService service = serviceCounting(unused, unused, unused, unused, unused, unused, unused, unused, unused, unused);
 
         List<String> result = service.onTabComplete(mockSender(false), Mockito.mock(Command.class), "lr", new String[]{""});
 
-        assertEquals(List.of("vote"), result);
+        assertEquals(List.of("vote", "relocate"), result);
         assertFalse(result.contains("start"));
     }
 }

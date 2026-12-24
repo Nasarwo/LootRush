@@ -38,6 +38,7 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -63,6 +64,10 @@ public class LootRushGameManager {
     private final GameInfoService gameInfoService;
     private final VoteService voteService;
     private final VoteRules.Settings voteSettings;
+    private final RoundSettings roundSettings;
+    private final ParticipantTracker participants;
+    private final ProtectionService protectionService;
+    private final RelocationService relocationService;
 
     private MinecraftServer server;
     private GameState state = GameState.IDLE;
@@ -73,10 +78,18 @@ public class LootRushGameManager {
     private int countdownSecondsLeft = 0;
     private long lastCountdownTick = 0;
     private final Map<UUID, BlockPos> countdownPositions = new HashMap<>();
+    /** Joined players to handle on the next tick, once they are fully in the world; true if they came back in time. */
+    private final Map<UUID, Boolean> joinedPlayers = new LinkedHashMap<>();
+    /** Changes with every start and end of a round, so late callbacks can tell that theirs is over. */
+    private int roundId;
+    private boolean relocating;
 
     public LootRushGameManager(List<String> bannedItems, int swapIntervalSeconds, int scatterMinCoord, int scatterMaxCoord,
-                               Consumer<List<String>> banlistSaver, VoteRules.Settings voteSettings) {
+                               Consumer<List<String>> banlistSaver, VoteRules.Settings voteSettings, RoundSettings roundSettings) {
         this.voteSettings = voteSettings;
+        this.roundSettings = roundSettings;
+        this.participants = new ParticipantTracker(roundSettings.rejoinSeconds());
+        this.protectionService = new ProtectionService();
         this.languageService = new LanguageService();
         this.roleService = new RoleService(languageService);
         this.itemService = new ItemService(bannedItems);
@@ -89,12 +102,14 @@ public class LootRushGameManager {
         this.gameInfoService = new GameInfoService(languageService);
         this.voteService = new VoteService(languageService);
 
-        this.teleportService = new TeleportService(languageService, scatterMinCoord, scatterMaxCoord);
+        this.teleportService = new TeleportService(languageService, protectionService, participants::isParticipant, scatterMinCoord, scatterMaxCoord);
+        this.relocationService = new RelocationService(languageService, participants::ids, roundSettings, this::startRelocation);
 
         this.swapService = new SwapService(
                 languageService,
-                () -> state == GameState.ACTIVE && targetItem != null,
-                this::getActiveParticipants,
+                protectionService,
+                () -> state == GameState.ACTIVE && targetItem != null && !relocating,
+                this::getOnlineParticipants,
                 this::broadcastToParticipants,
                 gameInfoService::setProgress,
                 swapIntervalSeconds);
@@ -123,11 +138,25 @@ public class LootRushGameManager {
     private void registerLootRushCommand(CommandDispatcher<CommandSourceStack> dispatcher, String root) {
         dispatcher.register(Commands.literal(root)
                 .executes(this::handleUsage)
-                // Only "vote" is open to everyone; the rest needs Game Master level and is hidden from others.
+                // Only "vote" and "relocate" are open to everyone; the rest needs Game Master level and is hidden from others.
                 .then(Commands.literal("vote")
                         .executes(this::handleVoteMenu)
+                        // The optional session is added by chat links, see VoteService.vote.
+                        .then(Commands.literal("reroll")
+                                .executes(context -> handleVoteOption(context, VoteService.REROLL_OPTION, VoteService.CURRENT_SESSION))
+                                .then(Commands.argument("session", IntegerArgumentType.integer(0))
+                                        .executes(context -> handleVoteOption(context, VoteService.REROLL_OPTION,
+                                                IntegerArgumentType.getInteger(context, "session")))))
                         .then(Commands.argument("option", IntegerArgumentType.integer(1))
-                                .executes(this::handleVoteOption)))
+                                .executes(context -> handleVoteOption(context,
+                                        IntegerArgumentType.getInteger(context, "option"), VoteService.CURRENT_SESSION))
+                                .then(Commands.argument("session", IntegerArgumentType.integer(0))
+                                        .executes(context -> handleVoteOption(context,
+                                                IntegerArgumentType.getInteger(context, "option"),
+                                                IntegerArgumentType.getInteger(context, "session"))))))
+                .then(Commands.literal("relocate")
+                        .then(Commands.literal("yes").executes(context -> handleRelocate(context, true)))
+                        .then(Commands.literal("no").executes(context -> handleRelocate(context, false))))
                 .then(Commands.literal("start").requires(this::isAdmin).executes(this::handleStart))
                 .then(Commands.literal("stop").requires(this::isAdmin).executes(this::handleStop))
                 .then(Commands.literal("status").requires(this::isAdmin).executes(this::handleStatus))
@@ -188,14 +217,14 @@ public class LootRushGameManager {
         }
 
         List<ServerPlayer> online = source.getServer().getPlayerList().getPlayers();
-        List<ServerPlayer> participants = online.stream()
+        List<ServerPlayer> players = online.stream()
                 .filter(player -> roleService.getRole(player) == Role.PLAYER)
                 .collect(Collectors.toList());
         List<ServerPlayer> spectators = online.stream()
                 .filter(player -> roleService.getRole(player) == Role.SPECTATOR)
                 .collect(Collectors.toList());
 
-        if (participants.isEmpty()) {
+        if (players.isEmpty()) {
             source.sendFailure(Messages.get(lang, Messages.MessageKey.NO_PLAYERS));
             return 0;
         }
@@ -206,6 +235,11 @@ public class LootRushGameManager {
         boolean voting = voteOptions.size() >= 2;
         targetItem = null;
         state = GameState.COUNTDOWN;
+        int round = ++roundId;
+        participants.start(players.stream()
+                .map(player -> new ParticipantTracker.Member(player.getUUID(), player.getName().getString()))
+                .toList());
+        spectators.forEach(player -> participants.addOutsider(player.getUUID()));
         roleService.prepareSpectators(spectators);
         try {
             getWorldService().setWorldStateForLoading();
@@ -220,34 +254,38 @@ public class LootRushGameManager {
             clearInventory(player);
         }
 
-        List<ServerPlayer> participantsSnapshot = new ArrayList<>(participants);
-        livesService.initializeLives(participantsSnapshot);
+        livesService.initializeLives(players);
         scoreboardService.createScoreboard(source.getServer().getScoreboard(), livesService.getAllLives(), online);
 
         // With voting, players stay at spawn until the target is chosen; chunks load meanwhile.
         CompletableFuture<Void> targetChosen;
         if (voting) {
-            targetChosen = voteService.start(source.getServer(), participantsSnapshot, voteOptions, voteSettings.seconds())
+            targetChosen = voteService.start(source.getServer(), players, voteOptions, voteSettings,
+                            shown -> itemService.pickRandomItems(voteSettings.options(), shown))
                     .thenAccept(this::announceTarget);
         } else {
             announceTarget(itemService.pickRandomItem());
             targetChosen = CompletableFuture.completedFuture(null);
         }
 
-        teleportService.scatterPlayers(participantsSnapshot, targetChosen).whenComplete((ignored, throwable) -> {
+        teleportService.scatterPlayers(source.getServer(), participants.members(), targetChosen, false).whenComplete((ignored, throwable) -> {
              source.getServer().execute(() -> {
+                 if (round != roundId) {
+                     return;
+                 }
                  if (throwable != null) {
                      if (isCancellation(throwable)) {
                          return;
                      }
                      LootRush.LOGGER.error("Не удалось телепортировать игроков", throwable);
-                     stopGame(false);
+                     resetPlayersAfterGame();
+                     stopGame();
                      source.sendFailure(Component.literal("Не удалось телепортировать игроков: " + throwable.getMessage()));
                      return;
                  }
                  if (state != GameState.COUNTDOWN) return;
 
-                 winService.removeTargetItemFromPlayers(participantsSnapshot, targetItem);
+                 winService.removeTargetItemFromPlayers(getOnlineParticipants(), targetItem);
                  getWorldService().setWorldStateActive();
                  getWorldService().resetBorder();
                  gameInfoService.showTargetItem(targetItem, source.getServer().getPlayerList().getPlayers());
@@ -302,15 +340,52 @@ public class LootRushGameManager {
         return 1;
     }
 
-    private int handleVoteOption(CommandContext<CommandSourceStack> context) {
+    private int handleVoteOption(CommandContext<CommandSourceStack> context, int option, int session) {
         LanguageService.Language lang = getLanguage(context.getSource());
         if (!(context.getSource().getEntity() instanceof ServerPlayer player)) {
             context.getSource().sendFailure(Messages.get(lang, Messages.MessageKey.VOTE_NOT_PARTICIPANT));
             return 0;
         }
-        VoteService.VoteResult result = voteService.vote(player, IntegerArgumentType.getInteger(context, "option"));
+        VoteService.VoteResult result = voteService.vote(player, option, session);
         voteService.sendFailure(player, result);
         return result == VoteService.VoteResult.ACCEPTED ? 1 : 0;
+    }
+
+    private int handleRelocate(CommandContext<CommandSourceStack> context, boolean yes) {
+        if (!(context.getSource().getEntity() instanceof ServerPlayer player)) {
+            context.getSource().sendFailure(Messages.get(getLanguage(context.getSource()), Messages.MessageKey.VOTE_NOT_PARTICIPANT));
+            return 0;
+        }
+        return relocationService.vote(player, yes) ? 1 : 0;
+    }
+
+    private void startRelocation() {
+        relocating = true;
+        int round = roundId;
+        MinecraftServer currentServer = server;
+        broadcastToParticipants(Messages.MessageKey.RELOCATE_PASSED);
+        teleportService.scatterPlayers(currentServer, participants.members(), CompletableFuture.completedFuture(null), true)
+                .whenComplete((ignored, throwable) -> currentServer.execute(() -> {
+                    if (round != roundId || state != GameState.ACTIVE) {
+                        return;
+                    }
+                    if (throwable != null) {
+                        LootRush.LOGGER.warn("Не удалось найти новые локации", throwable);
+                    }
+                    relocating = false;
+                    long now = System.currentTimeMillis();
+                    swapService.start(now);
+                    relocationService.schedule(now);
+                    broadcastToParticipants(throwable == null
+                            ? Messages.MessageKey.RELOCATE_DONE
+                            : Messages.MessageKey.RELOCATE_FAILED);
+                }));
+    }
+
+    private void stopRelocation() {
+        roundId++;
+        relocating = false;
+        relocationService.stop();
     }
 
     private boolean isCancellation(Throwable throwable) {
@@ -333,7 +408,8 @@ public class LootRushGameManager {
             return 0;
         }
 
-        stopGame(true);
+        resetPlayersAfterGame();
+        stopGame();
         broadcast(Messages.MessageKey.GAME_STOPPED);
         return 1;
     }
@@ -539,6 +615,7 @@ public class LootRushGameManager {
 
         for (ServerPlayer target : targets) {
             roleService.setRole(target, newRole);
+            updateRoundMembership(target, newRole);
             if (context.getSource().getEntity() == null || context.getSource().getEntity() != target) {
                 LanguageService.Language targetLang = languageService.getLanguage(target);
                 target.sendSystemMessage(Messages.get(targetLang, Messages.MessageKey.ROLE_SET_BY_ADMIN, roleName));
@@ -553,13 +630,29 @@ public class LootRushGameManager {
         return targets.size();
     }
 
-    private void stopGame(boolean clearInventories) {
+    /** An admin can add a player to a running round or take them out of it. */
+    private void updateRoundMembership(ServerPlayer player, Role role) {
+        if (state == GameState.IDLE) {
+            return;
+        }
+        if (role == Role.PLAYER) {
+            participants.add(player.getUUID(), player.getName().getString());
+            livesService.ensureAlive(player);
+            scoreboardService.updateAllPlayersLives(server.getScoreboard(), livesService.getAllLives(), server.getPlayerList().getPlayers());
+        } else {
+            participants.remove(player.getUUID());
+            voteService.removeVoter(player.getUUID());
+        }
+    }
+
+    private void stopGame() {
         isCountingDown = false;
         countdownPositions.clear();
         timerService.updateState(GameState.IDLE);
         timerService.cancel();
         swapService.stop();
         voteService.cancel();
+        stopRelocation();
         teleportService.cancel();
         livesService.clear();
         if (server != null) {
@@ -568,9 +661,6 @@ public class LootRushGameManager {
             getWorldService().resetBorder();
 
             for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-                if (clearInventories) {
-                    clearInventory(player);
-                }
                 player.setRespawnPosition(null, false);
             }
         }
@@ -598,7 +688,8 @@ public class LootRushGameManager {
         if (server == null) return;
 
         long now = System.currentTimeMillis();
-        teleportService.tickInvulnerability(server);
+        handleJoinedPlayers();
+        protectionService.tick(server);
         voteService.tick();
 
         if (isCountingDown) {
@@ -617,10 +708,10 @@ public class LootRushGameManager {
         if (state == GameState.ACTIVE) {
             timerService.tick(server.getScoreboard(), server.getPlayerList().getPlayers());
             swapService.tick();
+        }
 
-            if (server.getTickCount() % 20 == 0) {
-                checkWinConditions();
-            }
+        if (state != GameState.IDLE && server.getTickCount() % 20 == 0) {
+            monitorRound(now);
         }
     }
 
@@ -641,21 +732,48 @@ public class LootRushGameManager {
         long gameStartTime = System.currentTimeMillis();
         timerService.start(gameStartTime, state);
         swapService.start(gameStartTime);
+        relocationService.schedule(gameStartTime);
+    }
+
+    /** Takes out of the round those who did not come back in time. */
+    private void dropAbsent(long now) {
+        for (ParticipantTracker.Member member : participants.expire(now)) {
+            roleService.markSpectator(member.id());
+            livesService.removePlayer(member.id());
+            voteService.removeVoter(member.id());
+            broadcast(Messages.MessageKey.PLAYER_TIMED_OUT, member.name());
+        }
+    }
+
+    private void monitorRound(long now) {
+        dropAbsent(now);
+        if (participants.isEmpty()) {
+            resetPlayersAfterGame();
+            stopGame();
+            broadcast(Messages.MessageKey.ROUND_NO_PLAYERS);
+            return;
+        }
+        if (state == GameState.ACTIVE) {
+            checkWinConditions();
+        }
+        if (state == GameState.ACTIVE) {
+            relocationService.tick(server, now);
+        }
     }
 
     private void checkWinConditions() {
         if (targetItem == null) return;
 
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-            if (winService.hasTargetItem(player, targetItem)) {
-                endGameWithWinner(player);
+            if (handlePotentialWin(player)) {
                 return;
             }
         }
 
-        List<ServerPlayer> alive = getPlayersWithLives();
-        if (alive.size() == 1) {
-            ServerPlayer winner = alive.get(0);
+        // Absent participants still count: they have time to come back.
+        List<ParticipantTracker.Member> remaining = participants.members();
+        ServerPlayer winner = remaining.size() == 1 ? server.getPlayerList().getPlayer(remaining.get(0).id()) : null;
+        if (winner != null) {
             for (ServerPlayer player : server.getPlayerList().getPlayers()) {
                 LanguageService.Language playerLang = languageService.getLanguage(player);
                 player.sendSystemMessage(Component.empty()
@@ -670,6 +788,17 @@ public class LootRushGameManager {
                     .append(Messages.get(defaultLang, Messages.MessageKey.WINS_ROUND)));
             endGameWithWinner(winner);
         }
+    }
+
+    private boolean handlePotentialWin(ServerPlayer player) {
+        if (state != GameState.ACTIVE || roleService.getRole(player) != Role.PLAYER || !participants.isParticipant(player.getUUID())) {
+            return false;
+        }
+        if (!winService.hasTargetItem(player, targetItem)) {
+            return false;
+        }
+        endGameWithWinner(player);
+        return true;
     }
 
     private void endGameWithWinner(ServerPlayer winner) {
@@ -694,28 +823,92 @@ public class LootRushGameManager {
                     .append(Messages.get(defaultLang, Messages.MessageKey.AND_WON)));
         }
         resetPlayersAfterGame();
-        stopGame(false);
+        stopGame();
         playSoundForAll(SoundEvents.WITHER_DEATH, 1.0f, 1.0f);
     }
 
-    private List<ServerPlayer> getPlayersWithLives() {
+    private List<ServerPlayer> getOnlineParticipants() {
         if (server == null) {
             return new ArrayList<>();
         }
         return server.getPlayerList().getPlayers().stream()
-                .filter(player -> roleService.getRole(player) == Role.PLAYER && livesService.hasLives(player))
+                .filter(player -> participants.isParticipant(player.getUUID()))
                 .collect(Collectors.toList());
+    }
+
+    private void trackJoin(ServerPlayer player) {
+        protectionService.onPlayerJoin(player);
+        joinedPlayers.put(player.getUUID(), participants.onJoin(player.getUUID()));
+    }
+
+    private void trackQuit(ServerPlayer player) {
+        protectionService.onPlayerQuit(player);
+        joinedPlayers.remove(player.getUUID());
+        if (participants.onQuit(player.getUUID(), System.currentTimeMillis()) && roundSettings.rejoinSeconds() > 0) {
+            int seconds = roundSettings.rejoinSeconds();
+            broadcast(Messages.MessageKey.PLAYER_LEFT_ROUND, player.getName().getString(),
+                    String.format("%d:%02d", seconds / 60, seconds % 60));
+        }
+    }
+
+    private void handleJoinedPlayers() {
+        if (joinedPlayers.isEmpty()) {
+            return;
+        }
+        Map<UUID, Boolean> joined = new LinkedHashMap<>(joinedPlayers);
+        joinedPlayers.clear();
+        joined.forEach((id, returned) -> {
+            ServerPlayer player = server.getPlayerList().getPlayer(id);
+            if (player != null) {
+                joinRound(player, returned);
+            }
+        });
+    }
+
+    private void joinRound(ServerPlayer player, boolean returned) {
+        UUID id = player.getUUID();
+        if (participants.consumeReset(id)) {
+            resetPlayer(player);
+        }
+        if (state == GameState.IDLE) {
+            return;
+        }
+        if (participants.isParticipant(id)) {
+            if (returned) {
+                broadcast(Messages.MessageKey.PLAYER_RETURNED, player.getName().getString());
+            }
+            if (teleportService.deliverPending(player)) {
+                countdownPositions.remove(id);
+            }
+            relocationService.onParticipantReturned(player);
+            return;
+        }
+        LanguageService.Language lang = languageService.getLanguage(player);
+        if (roleService.getRole(player) == Role.SPECTATOR) {
+            roleService.prepareSpectators(List.of(player));
+            if (participants.isTimedOut(id)) {
+                player.sendSystemMessage(Messages.get(lang, Messages.MessageKey.REJOIN_TOO_LATE));
+            }
+        } else {
+            roleService.setRole(player, Role.SPECTATOR);
+            player.sendSystemMessage(Messages.get(lang, Messages.MessageKey.LATE_JOIN));
+        }
+        participants.addOutsider(id);
     }
 
     @SubscribeEvent
     public void onPlayerJoin(PlayerEvent.PlayerLoggedInEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
+            // An empty server may pause its ticks, so time can run out without anyone noticing until the join.
+            dropAbsent(System.currentTimeMillis());
             gameInfoService.addPlayer(player);
             voteService.onPlayerJoin(player);
             if (state == GameState.ACTIVE || state == GameState.COUNTDOWN) {
                 scoreboardService.addViewer(server.getScoreboard(), player, livesService.getAllLives(), server.getPlayerList().getPlayers());
+                scoreboardService.updateAllPlayersLives(server.getScoreboard(), livesService.getAllLives(), server.getPlayerList().getPlayers());
             }
             winCountService.updateTabListForAll();
+            trackJoin(player);
         }
     }
 
@@ -727,6 +920,7 @@ public class LootRushGameManager {
             if (server != null) {
                 scoreboardService.removePlayer(server.getScoreboard(), player);
             }
+            trackQuit(player);
         }
     }
 
@@ -741,6 +935,7 @@ public class LootRushGameManager {
 
             if (!livesService.hasLives(player)) {
                 roleService.setRole(player, Role.SPECTATOR);
+                participants.remove(player.getUUID());
                 LanguageService.Language lang = languageService.getLanguage(player);
                 player.sendSystemMessage(Messages.get(lang, Messages.MessageKey.NO_LIVES_LEFT));
                 broadcastToParticipants(Messages.get(lang, Messages.MessageKey.PLAYER_OUT, player.getName().getString()));
@@ -757,11 +952,7 @@ public class LootRushGameManager {
         if (event.getPlayer() instanceof ServerPlayer player) {
             ItemStack stack = event.getItemEntity().getItem();
             if (targetItem != null && stack.is(targetItem)) {
-                server.execute(() -> {
-                     if (winService.hasTargetItem(player, targetItem)) {
-                         endGameWithWinner(player);
-                     }
-                });
+                server.execute(() -> handlePotentialWin(player));
             }
         }
     }
@@ -804,6 +995,27 @@ public class LootRushGameManager {
         }
     }
 
+    /** The manager outlives the server in singleplayer, so the round must not leak into the next world. */
+    public void onServerStopped() {
+        state = GameState.IDLE;
+        targetItem = null;
+        isCountingDown = false;
+        countdownPositions.clear();
+        timerService.cancel();
+        swapService.stop();
+        voteService.cancel();
+        stopRelocation();
+        teleportService.cancel();
+        livesService.clear();
+        gameInfoService.hide();
+        participants.clear();
+        roleService.clear();
+        joinedPlayers.clear();
+        protectionService.clear();
+        winCountService.save();
+        server = null;
+    }
+
     private LanguageService.Language getLanguage(CommandSourceStack source) {
         if (source.getEntity() instanceof ServerPlayer player) {
             return languageService.getLanguage(player);
@@ -830,8 +1042,10 @@ public class LootRushGameManager {
         }
     }
 
-    private List<ServerPlayer> getActiveParticipants() {
-        return getPlayersWithLives();
+    private void broadcastToParticipants(Messages.MessageKey key, Object... args) {
+        for (ServerPlayer player : getOnlineParticipants()) {
+            player.sendSystemMessage(Messages.get(languageService.getLanguage(player), key, args));
+        }
     }
 
     private MutableComponent formatItem(Item item) {
@@ -860,16 +1074,27 @@ public class LootRushGameManager {
 
     private void resetPlayersAfterGame() {
         if (server == null) return;
-        BlockPos defaultSpawn = server.overworld().getLevelData().getRespawnData().pos();
-        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-            if (roleService.getRole(player) != Role.PLAYER) {
-                roleService.setRole(player, Role.PLAYER);
-            }
-            clearInventory(player);
-            player.setRespawnPosition(null, false);
-            player.teleportTo(defaultSpawn.getX(), defaultSpawn.getY(), defaultSpawn.getZ());
-            LanguageService.Language lang = languageService.getLanguage(player);
-            player.sendSystemMessage(Messages.get(lang, Messages.MessageKey.RETURNING_TO_SPAWN));
+        List<ServerPlayer> online = List.copyOf(server.getPlayerList().getPlayers());
+        participants.finish(online.stream().map(ServerPlayer::getUUID).toList());
+        for (ServerPlayer player : online) {
+            resetPlayer(player);
         }
+    }
+
+    private void resetPlayer(ServerPlayer player) {
+        BlockPos defaultSpawn = server.overworld().getLevelData().getRespawnData().pos();
+        if (roleService.getRole(player) != Role.PLAYER) {
+            roleService.setRole(player, Role.PLAYER);
+        }
+        clearInventory(player);
+        player.setRespawnPosition(null, false);
+        // Dead players respawn at the world spawn on their own: the respawn point is cleared above.
+        if (player.isAlive()) {
+            // Pass the level explicitly: the short overload would keep the player in the Nether/End.
+            player.teleportTo(server.overworld(), defaultSpawn.getX(), defaultSpawn.getY(), defaultSpawn.getZ(),
+                    java.util.Set.of(), player.getYRot(), player.getXRot(), false);
+        }
+        LanguageService.Language lang = languageService.getLanguage(player);
+        player.sendSystemMessage(Messages.get(lang, Messages.MessageKey.RETURNING_TO_SPAWN));
     }
 }

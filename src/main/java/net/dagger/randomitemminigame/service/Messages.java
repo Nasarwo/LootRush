@@ -41,7 +41,7 @@ public class Messages {
 	}
 
 	public enum MessageKey {
-		USAGE("/lootrush <start|stop|status|role|skip|debug|lang|banlist|vote>", "/lootrush <start|stop|status|role|skip|debug|lang|banlist|vote>", "/lootrush <start|stop|status|role|skip|debug|lang|banlist|vote>", NamedTextColor.YELLOW),
+		USAGE("/lootrush <start|stop|status|role|skip|debug|lang|banlist|vote|relocate>", "/lootrush <start|stop|status|role|skip|debug|lang|banlist|vote|relocate>", "/lootrush <start|stop|status|role|skip|debug|lang|banlist|vote|relocate>", NamedTextColor.YELLOW),
 		UNKNOWN_SUBCOMMAND("Неизвестная подкоманда. Используйте: start, stop, status, role, skip, debug, lang, banlist или vote.", "Unknown subcommand. Use: start, stop, status, role, skip, debug, lang, banlist or vote.", "Невідома підкоманда. Використовуйте: start, stop, status, role, skip, debug, lang, banlist або vote.", NamedTextColor.RED),
 		GAME_ALREADY_RUNNING("Мини-игра уже запущена или идёт отсчёт.", "The minigame is already running or countdown is in progress.", "Міні-гру вже запущено або триває відлік.", NamedTextColor.RED),
 		NO_PLAYERS("Нет игроков, участвующих в мини-игре. Используйте /lootrush role player.", "No players participating in the minigame. Use /lootrush role player.", "Немає гравців, які беруть участь у міні-грі. Використовуйте /lootrush role player.", NamedTextColor.RED),
@@ -146,8 +146,28 @@ public class Messages {
 		VOTE_NOT_ACTIVE("Сейчас нет голосования.", "There is no vote right now.", "Зараз немає голосування.", NamedTextColor.RED),
 		VOTE_NOT_PARTICIPANT("Голосовать могут только участники раунда.", "Only round participants can vote.", "Голосувати можуть лише учасники раунду.", NamedTextColor.RED),
 		VOTE_INVALID_OPTION("Нет такого варианта. Доступно: 1–%d.", "No such option. Available: 1–%d.", "Немає такого варіанта. Доступно: 1–%d.", NamedTextColor.RED),
-		VOTE_USAGE("Использование: /lootrush vote [номер]", "Usage: /lootrush vote [number]", "Використання: /lootrush vote [номер]", NamedTextColor.YELLOW),
-		VOTE_IN_PROGRESS("Идёт голосование за предмет.", "Item vote in progress.", "Триває голосування за предмет.", NamedTextColor.YELLOW);
+		VOTE_USAGE("Использование: /lootrush vote [номер|reroll]", "Usage: /lootrush vote [number|reroll]", "Використання: /lootrush vote [номер|reroll]", NamedTextColor.YELLOW),
+		VOTE_IN_PROGRESS("Идёт голосование за предмет.", "Item vote in progress.", "Триває голосування за предмет.", NamedTextColor.YELLOW),
+		RELOCATE_USAGE("Использование: /lootrush relocate <yes|no>", "Usage: /lootrush relocate <yes|no>", "Використання: /lootrush relocate <yes|no>", NamedTextColor.YELLOW),
+		VOTE_REROLL("Другие предметы", "Other items", "Інші предмети", NamedTextColor.LIGHT_PURPLE),
+		VOTE_REROLL_TOOLTIP("Голосовать за замену всех предметов", "Vote to replace all the items", "Голосувати за заміну всіх предметів", NamedTextColor.YELLOW),
+		VOTE_REROLL_LEFT("Осталось замен: %d", "Rerolls left: %d", "Залишилось замін: %d", NamedTextColor.GRAY),
+		VOTE_REROLLED("Предметы никому не подошли, выбираем из новых!", "Nobody liked these items, here are new ones!", "Предмети нікому не підійшли, обираємо з нових!", NamedTextColor.LIGHT_PURPLE),
+		VOTE_OUTDATED("Эти варианты уже сменились, голосуйте за новые.", "These options have been replaced, vote for the new ones.", "Ці варіанти вже змінилися, голосуйте за нові.", NamedTextColor.RED),
+		PLAYER_LEFT_ROUND("Игрок %s вышел. Ждём его возвращения %s.", "%s left. They have %s to come back.", "Гравець %s вийшов. Чекаємо на повернення %s.", NamedTextColor.YELLOW),
+		PLAYER_RETURNED("Игрок %s вернулся и продолжает раунд.", "%s is back in the round.", "Гравець %s повернувся і продовжує раунд.", NamedTextColor.GREEN),
+		PLAYER_TIMED_OUT("Игрок %s не вернулся вовремя и выбыл из раунда.", "%s did not come back in time and is out of the round.", "Гравець %s не повернувся вчасно і вибув з раунду.", NamedTextColor.GRAY),
+		REJOIN_TOO_LATE("Время на возврат вышло, вы наблюдаете за раундом.", "The time to come back has run out, you are spectating this round.", "Час на повернення вийшов, ви спостерігаєте за раундом.", NamedTextColor.RED),
+		LATE_JOIN("Раунд уже идёт, вы наблюдаете до его конца.", "The round is already running, you are spectating until it ends.", "Раунд уже триває, ви спостерігаєте до його кінця.", NamedTextColor.YELLOW),
+		ROUND_NO_PLAYERS("Участников не осталось, раунд завершён без победителя.", "No participants left, the round ends without a winner.", "Учасників не залишилося, раунд завершено без переможця.", NamedTextColor.YELLOW),
+		RELOCATE_VOTE_STARTED("Не повезло с локацией? Найти новые места для всех, вещи сохранятся (%d с):", "Bad location? Find new places for everyone, items are kept (%d s):", "Не пощастило з локацією? Знайти нові місця для всіх, речі збережуться (%d с):", NamedTextColor.GOLD),
+		RELOCATE_YES("Да", "Yes", "Так", NamedTextColor.GREEN),
+		RELOCATE_NO("Нет", "No", "Ні", NamedTextColor.RED),
+		RELOCATE_CAST("Голос учтён. За смену: %d, нужно: %d.", "Vote counted. In favour: %d, needed: %d.", "Голос враховано. За зміну: %d, потрібно: %d.", NamedTextColor.GREEN),
+		RELOCATE_PASSED("Решено: ищем новые локации для всех. Играйте дальше, телепорт будет, когда они найдутся.", "Decided: searching new locations for everyone. Keep playing, you will be teleported once they are found.", "Вирішено: шукаємо нові локації для всіх. Грайте далі, телепорт буде, коли вони знайдуться.", NamedTextColor.GOLD),
+		RELOCATE_REJECTED("Локации не меняются. За смену: %d, нужно было: %d.", "Locations stay the same. In favour: %d, needed: %d.", "Локації не змінюються. За зміну: %d, потрібно було: %d.", NamedTextColor.GRAY),
+		RELOCATE_DONE("Локации сменились, вещи остались при вас.", "Locations changed, you kept your items.", "Локації змінилися, речі залишилися при вас.", NamedTextColor.GREEN),
+		RELOCATE_FAILED("Не удалось найти новые локации, раунд продолжается на старых.", "Could not find new locations, the round goes on at the old ones.", "Не вдалося знайти нові локації, раунд триває на старих.", NamedTextColor.RED);
 
 		private final String russian;
 		private final String english;

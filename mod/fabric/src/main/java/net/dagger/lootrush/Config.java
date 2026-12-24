@@ -43,7 +43,9 @@ public final class Config {
             "REGEX:.*sherd.*", "REGEX:.*coral_block.*", "REGEX:.*mushroom_block.*",
             "REGEX:.*mushroom_stem.*", "REGEX:.*amethyst_bud.*",
             // Explorer maps (26.3+): only from cartographer trades and structure loot.
-            "REGEX:^minecraft:(?!filled_).*_map$"
+            "REGEX:^minecraft:(?!filled_).*_map$",
+            // Copper between fresh and fully oxidized, waxed or not: it takes too long to get.
+            "REGEX:^minecraft:(waxed_)?(exposed|weathered)_.*"
     );
 
     @SerializedName("banned-items")
@@ -60,6 +62,14 @@ public final class Config {
     public int voteSeconds = 30;
     @SerializedName("vote-options")
     public int voteOptions = 3;
+    @SerializedName("vote-rerolls")
+    public int voteRerolls = 3;
+    @SerializedName("rejoin-seconds")
+    public int rejoinSeconds = 300;
+    @SerializedName("relocate-vote-minutes")
+    public int relocateVoteMinutes = 30;
+    @SerializedName("relocate-vote-seconds")
+    public int relocateVoteSeconds = 60;
 
     public static Config load() {
         Config config = new Config();
@@ -96,6 +106,10 @@ public final class Config {
         scatterMaxCoord = clamp(scatterMaxCoord, 1000, 1_000_000);
         voteSeconds = clamp(voteSeconds, 5, 300);
         voteOptions = clamp(voteOptions, 2, 5);
+        voteRerolls = clamp(voteRerolls, 0, 10);
+        rejoinSeconds = clamp(rejoinSeconds, 0, 3600);
+        relocateVoteMinutes = clamp(relocateVoteMinutes, 0, 600);
+        relocateVoteSeconds = clamp(relocateVoteSeconds, 10, 300);
     }
 
     private void save() {

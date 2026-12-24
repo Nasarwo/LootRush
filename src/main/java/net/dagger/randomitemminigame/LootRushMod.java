@@ -2,6 +2,7 @@ package net.dagger.randomitemminigame;
 
 import java.util.Objects;
 
+import net.dagger.randomitemminigame.service.RoundSettings;
 import net.dagger.randomitemminigame.service.VoteService;
 
 import org.bukkit.Server;
@@ -31,7 +32,12 @@ public class LootRushMod extends JavaPlugin {
 				new VoteService.Settings(
 						getConfig().getBoolean("vote-enabled", true),
 						getConfig().getInt("vote-seconds", 30),
-						getConfig().getInt("vote-options", 3)));
+						getConfig().getInt("vote-options", 3),
+						getConfig().getInt("vote-rerolls", 3)),
+				new RoundSettings(
+						getConfig().getInt("rejoin-seconds", 300),
+						getConfig().getInt("relocate-vote-minutes", 30),
+						getConfig().getInt("relocate-vote-seconds", 60)));
 		getServer().getPluginManager().registerEvents(gameManager, this);
 
 		PluginCommand command = Objects.requireNonNull(getCommand("lootrush"),
@@ -42,5 +48,8 @@ public class LootRushMod extends JavaPlugin {
 
 	@Override
 	public void onDisable() {
+		if (gameManager != null) {
+			gameManager.shutdown();
+		}
 	}
 }

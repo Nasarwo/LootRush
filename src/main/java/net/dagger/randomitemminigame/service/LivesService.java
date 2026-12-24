@@ -33,8 +33,15 @@ public class LivesService {
 		return getLives(player) > 0;
 	}
 
-	public void removePlayer(Player player) {
-		playerLives.remove(player.getUniqueId());
+	public void removePlayer(UUID playerId) {
+		playerLives.remove(playerId);
+	}
+
+	/** Full lives for a player who joins the round by an admin command and has none left. */
+	public void ensureAlive(Player player) {
+		if (playerLives.getOrDefault(player.getUniqueId(), 0) <= 0) {
+			playerLives.put(player.getUniqueId(), MAX_LIVES);
+		}
 	}
 
 	public void clear() {

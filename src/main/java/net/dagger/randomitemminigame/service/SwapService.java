@@ -11,7 +11,6 @@ import java.util.function.Supplier;
 
 import net.kyori.adventure.text.Component;
 
-import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Sound;
 import org.bukkit.SoundCategory;
@@ -24,6 +23,7 @@ public class SwapService {
 
 	private final JavaPlugin plugin;
 	private final LanguageService languageService;
+	private final ProtectionService protectionService;
 	private final Supplier<Boolean> canSwapSupplier;
 	private final Supplier<List<Player>> participantsSupplier;
 	private final Consumer<Component> participantBroadcast;
@@ -33,6 +33,7 @@ public class SwapService {
 
 	public SwapService(JavaPlugin plugin,
 			LanguageService languageService,
+			ProtectionService protectionService,
 			Supplier<Boolean> canSwapSupplier,
 			Supplier<List<Player>> participantsSupplier,
 			Consumer<Component> participantBroadcast,
@@ -40,6 +41,7 @@ public class SwapService {
 			int swapIntervalSeconds) {
 		this.plugin = plugin;
 		this.languageService = languageService;
+		this.protectionService = protectionService;
 		this.canSwapSupplier = canSwapSupplier;
 		this.participantsSupplier = participantsSupplier;
 		this.participantBroadcast = participantBroadcast;
@@ -118,18 +120,7 @@ public class SwapService {
 
 			currentPlayer.teleport(targetLocation);
 			currentPlayer.setRespawnLocation(targetRespawnLocation, true);
-			Bukkit.getScheduler().runTaskLater(plugin, () -> {
-				if (currentPlayer.isOnline()) {
-					currentPlayer.setInvulnerable(true);
-					currentPlayer.setNoDamageTicks(Integer.MAX_VALUE);
-					Bukkit.getScheduler().runTaskLater(plugin, () -> {
-						if (currentPlayer.isOnline()) {
-							currentPlayer.setInvulnerable(false);
-							currentPlayer.setNoDamageTicks(20);
-						}
-					}, 500L);
-				}
-			}, 1L);
+			protectionService.protect(currentPlayer);
 			currentPlayer.playSound(targetLocation, Sound.ENTITY_ENDERMAN_TELEPORT, SoundCategory.MASTER, 1.0f, 1.0f);
 		}
 	}

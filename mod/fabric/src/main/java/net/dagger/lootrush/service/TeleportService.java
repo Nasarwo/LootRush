@@ -25,7 +25,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -35,6 +34,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 
 public class TeleportService {
     private final int minScatterCoord;
@@ -42,6 +42,9 @@ public class TeleportService {
     private static final int MIN_PLAYER_DISTANCE = 10000;
     private static final int SAFE_LOCATION_ATTEMPTS = 256;
     private static final int MAX_PARALLEL_CHUNK_LOADS = 8;
+    /** Chunks to preload around each location; twice as far in the second pass. */
+    private static final int START_NEAR_RADIUS = 6;
+    private static final int RELOCATION_NEAR_RADIUS = 3;
     private static final Set<Block> UNSAFE_FLOOR_BLOCKS = Set.of(
             Blocks.LAVA,
             Blocks.WATER,
@@ -63,28 +66,34 @@ public class TeleportService {
     );
 
     private final LanguageService languageService;
+    private final ProtectionService protectionService;
+    private final Predicate<UUID> stillPlaying;
     private final Random random = new Random();
     private final Map<LanguageService.Language, ServerBossEvent> currentBossBars = new HashMap<>();
     private volatile boolean cancelled = false;
     private volatile boolean debugEnabled = false;
     private final List<CompletableFuture<?>> activeOperations = new CopyOnWriteArrayList<>();
-    private final Map<UUID, Integer> invulnerabilityTicks = new HashMap<>();
+    private final Map<UUID, PendingTeleport> pendingTeleports = new HashMap<>();
 
-    public TeleportService(LanguageService languageService, int minScatterCoord, int maxScatterCoord) {
+    public TeleportService(LanguageService languageService, ProtectionService protectionService, Predicate<UUID> stillPlaying,
+                           int minScatterCoord, int maxScatterCoord) {
         this.languageService = languageService;
+        this.protectionService = protectionService;
+        this.stillPlaying = stillPlaying;
         this.minScatterCoord = minScatterCoord;
         this.maxScatterCoord = maxScatterCoord;
     }
 
-    public CompletableFuture<Void> scatterPlayers(List<ServerPlayer> players) {
-        return scatterPlayers(players, CompletableFuture.completedFuture(null));
-    }
-
     /**
      * Finds locations and preloads chunks right away, but teleports players only after
-     * {@code beforeTeleport} completes (for example, when the item vote ends).
+     * {@code beforeTeleport} completes (for example, when the item vote ends). Locations are
+     * always in the overworld. Members who are offline by then get theirs from
+     * {@link #deliverPending} when they come back.
+     *
+     * @param relocation the round is already running: keep inventories, search quietly and load fewer chunks
      */
-    public CompletableFuture<Void> scatterPlayers(List<ServerPlayer> players, CompletableFuture<?> beforeTeleport) {
+    public CompletableFuture<Void> scatterPlayers(MinecraftServer server, List<ParticipantTracker.Member> members,
+                                                  CompletableFuture<?> beforeTeleport, boolean relocation) {
         cancelled = true;
         clearBossBar();
         for (CompletableFuture<?> operation : activeOperations) {
@@ -95,12 +104,12 @@ public class TeleportService {
         activeOperations.clear();
         cancelled = false;
 
-        Map<LanguageService.Language, ServerBossEvent> scatterBars = createScatterBossBar(players, players.size());
+        Map<LanguageService.Language, ServerBossEvent> scatterBars = createScatterBossBar(onlinePlayers(server, members), members.size());
         currentBossBars.putAll(scatterBars);
-        CompletableFuture<Void> mainFuture = teleportPlayers(players, scatterBars, beforeTeleport);
+        CompletableFuture<Void> mainFuture = teleportPlayers(new Scatter(server, List.copyOf(members), relocation, scatterBars), beforeTeleport);
         trackOperation(mainFuture);
         return mainFuture.whenComplete((ignored, throwable) -> {
-            hideScatterBossBar(scatterBars, throwable == null && !cancelled, players.isEmpty() ? null : players.get(0).level().getServer());
+            hideScatterBossBar(scatterBars, throwable == null && !cancelled, server);
             if (currentBossBars.equals(scatterBars)) {
                 currentBossBars.clear();
             } else {
@@ -112,37 +121,36 @@ public class TeleportService {
         });
     }
 
-    private CompletableFuture<Void> teleportPlayers(List<ServerPlayer> players, Map<LanguageService.Language, ServerBossEvent> scatterBars,
-                                                    CompletableFuture<?> beforeTeleport) {
-        if (players.isEmpty() || cancelled) {
+    /** Teleports a participant who was offline when the others were teleported. Returns false if there is nothing to do. */
+    public boolean deliverPending(ServerPlayer player) {
+        PendingTeleport pending = pendingTeleports.remove(player.getUUID());
+        if (pending == null) {
+            return false;
+        }
+        deliver(player, pending.level(), pending.location(), pending.clearInventory());
+        return true;
+    }
+
+    private CompletableFuture<Void> teleportPlayers(Scatter scatter, CompletableFuture<?> beforeTeleport) {
+        if (scatter.members().isEmpty() || cancelled) {
             return CompletableFuture.completedFuture(null);
         }
 
-        CompletableFuture<List<PlayerScatterTarget>> targetsFuture = prepareScatterTargets(players, new ArrayList<>(), 0, scatterBars);
+        CompletableFuture<List<PlayerScatterTarget>> targetsFuture = prepareScatterTargets(scatter, new ArrayList<>(), 0);
         trackOperation(targetsFuture);
         return targetsFuture.thenCompose(targets -> {
             if (cancelled || targets.isEmpty()) {
                 return CompletableFuture.completedFuture(null);
             }
 
-            MinecraftServer server = players.get(0).level().getServer();
+            MinecraftServer server = scatter.server();
             server.execute(() -> {
-                for (PlayerScatterTarget target : targets) {
-                    ServerPlayer player = players.stream()
-                            .filter(p -> p.getUUID().equals(target.playerId()))
-                            .findFirst()
-                            .orElse(null);
-                    if (player == null || player.isRemoved()) {
-                        continue;
-                    }
-                    if (debugEnabled) {
-                        LanguageService.Language lang = languageService.getLanguage(player);
-                        player.sendSystemMessage(Messages.get(lang, Messages.MessageKey.LOADING_CHUNKS));
-                    }
+                if (debugEnabled) {
+                    tell(scatter, Messages.MessageKey.LOADING_CHUNKS);
                 }
             });
 
-            CompletableFuture<Void> chunksFuture = preloadAllChunksParallel(targets, targets);
+            CompletableFuture<Void> chunksFuture = preloadAllChunksParallel(targets, scatter.relocation());
             trackOperation(chunksFuture);
             CompletableFuture<Void> readyFuture = chunksFuture.thenCompose(ignored -> beforeTeleport.thenApply(result -> (Void) null));
             return readyFuture.thenRun(() -> {
@@ -154,41 +162,41 @@ public class TeleportService {
                         return;
                     }
                     for (PlayerScatterTarget target : targets) {
-                        ServerPlayer player = players.stream()
-                                .filter(p -> p.getUUID().equals(target.playerId()))
-                                .findFirst()
-                                .orElse(null);
-                        if (player == null || player.isRemoved()) {
+                        if (!stillPlaying.test(target.playerId())) {
                             continue;
                         }
-                        teleportPlayer(player, target.location());
+                        boolean clearInventory = !scatter.relocation();
+                        // Look the player up again: rejoining and respawning replace the object.
+                        ServerPlayer player = server.getPlayerList().getPlayer(target.playerId());
+                        if (player == null) {
+                            pendingTeleports.merge(target.playerId(), new PendingTeleport(target.level(), target.location(), clearInventory),
+                                    (old, latest) -> new PendingTeleport(latest.level(), latest.location(),
+                                            old.clearInventory() || latest.clearInventory()));
+                            continue;
+                        }
+                        deliver(player, target.level(), target.location(), clearInventory);
                     }
                 });
             }).whenComplete((ignored, throwable) -> activeOperations.remove(chunksFuture));
         }).whenComplete((ignored, throwable) -> activeOperations.remove(targetsFuture));
     }
 
-    private CompletableFuture<List<PlayerScatterTarget>> prepareScatterTargets(
-            List<ServerPlayer> players,
-            List<PlayerScatterTarget> accumulator,
-            int index,
-            Map<LanguageService.Language, ServerBossEvent> scatterBars) {
-        if (cancelled || index >= players.size()) {
+    private CompletableFuture<List<PlayerScatterTarget>> prepareScatterTargets(Scatter scatter, List<PlayerScatterTarget> accumulator, int index) {
+        int total = scatter.members().size();
+        if (cancelled || index >= total) {
             return CompletableFuture.completedFuture(new ArrayList<>(accumulator));
         }
 
-        ServerPlayer player = players.get(index);
-        for (ServerPlayer participant : players) {
-            LanguageService.Language participantLang = languageService.getLanguage(participant);
-            participant.sendSystemMessage(Messages.get(participantLang, Messages.MessageKey.SEARCHING_LOCATION, player.getName().getString()));
-        }
-        updateScatterBossBar(scatterBars, accumulator.size(), players.size(), player.getName().getString(), true);
+        ParticipantTracker.Member member = scatter.members().get(index);
+        ServerLevel level = scatter.server().overworld();
+        tellProgress(scatter, Messages.MessageKey.SEARCHING_LOCATION, member.name());
+        updateScatterBossBar(scatter.bossBars(), accumulator.size(), total);
 
         List<ScatterLocation> existingLocations = accumulator.stream()
                 .map(target -> new ScatterLocation(target.level(), target.location()))
                 .toList();
 
-        CompletableFuture<BlockPos> locationFuture = findRandomLocationAsync((ServerLevel) player.level(), existingLocations, player.getName().getString(), players);
+        CompletableFuture<BlockPos> locationFuture = findRandomLocationAsync(scatter, level, existingLocations, member.name());
         trackOperation(locationFuture);
         return locationFuture.thenCompose(location -> {
             if (cancelled) {
@@ -196,33 +204,28 @@ public class TeleportService {
                 return CompletableFuture.completedFuture(new ArrayList<>(accumulator));
             }
 
-            for (ServerPlayer participant : players) {
-                LanguageService.Language participantLang = languageService.getLanguage(participant);
-                if (debugEnabled) {
-                    participant.sendSystemMessage(Messages.get(participantLang, Messages.MessageKey.LOCATION_FOUND,
-                            player.getName().getString(), formatLocation(location)));
-                } else {
-                    participant.sendSystemMessage(Messages.get(participantLang, Messages.MessageKey.LOCATION_FOUND_BRIEF,
-                            player.getName().getString()));
-                }
+            if (debugEnabled) {
+                tell(scatter, Messages.MessageKey.LOCATION_FOUND, member.name(), formatLocation(location));
+            } else {
+                tellProgress(scatter, Messages.MessageKey.LOCATION_FOUND_BRIEF, member.name());
             }
-            accumulator.add(new PlayerScatterTarget(player.getUUID(), (ServerLevel) player.level(), location));
-            updateScatterBossBar(scatterBars, accumulator.size(), players.size(), player.getName().getString(), false);
-            CompletableFuture<List<PlayerScatterTarget>> nextFuture = prepareScatterTargets(players, accumulator, index + 1, scatterBars);
+            accumulator.add(new PlayerScatterTarget(member.id(), level, location));
+            updateScatterBossBar(scatter.bossBars(), accumulator.size(), total);
+            CompletableFuture<List<PlayerScatterTarget>> nextFuture = prepareScatterTargets(scatter, accumulator, index + 1);
             nextFuture.whenComplete((ignored, throwable) -> activeOperations.remove(locationFuture));
             return nextFuture;
         });
     }
 
-    private CompletableFuture<BlockPos> findRandomLocationAsync(ServerLevel level, List<ScatterLocation> existingLocations, String playerName, List<ServerPlayer> participants) {
+    private CompletableFuture<BlockPos> findRandomLocationAsync(Scatter scatter, ServerLevel level, List<ScatterLocation> existingLocations, String playerName) {
         CompletableFuture<BlockPos> future = new CompletableFuture<>();
         trackOperation(future);
-        findRandomLocationAttempt(level, existingLocations, future, 0, playerName, participants);
+        findRandomLocationAttempt(scatter, level, existingLocations, future, 0, playerName);
         return future;
     }
 
-    private void findRandomLocationAttempt(ServerLevel level, List<ScatterLocation> existingLocations, CompletableFuture<BlockPos> future, int attempt,
-                                           String playerName, List<ServerPlayer> participants) {
+    private void findRandomLocationAttempt(Scatter scatter, ServerLevel level, List<ScatterLocation> existingLocations,
+                                           CompletableFuture<BlockPos> future, int attempt, String playerName) {
         if (cancelled || future.isDone()) {
             if (cancelled && !future.isDone()) {
                 level.getServer().execute(() -> future.cancel(false));
@@ -244,11 +247,8 @@ public class TeleportService {
         int z = randomCoordinate();
 
         if (!isFarEnough(level, x, z, existingLocations)) {
-            for (ServerPlayer participant : participants) {
-                LanguageService.Language lang = languageService.getLanguage(participant);
-                participant.sendSystemMessage(Messages.get(lang, Messages.MessageKey.ATTEMPT_TOO_CLOSE, attempt + 1, playerName, x, z));
-            }
-            findRandomLocationAttempt(level, existingLocations, future, attempt + 1, playerName, participants);
+            tellProgress(scatter, Messages.MessageKey.ATTEMPT_TOO_CLOSE, attempt + 1, playerName, x, z);
+            findRandomLocationAttempt(scatter, level, existingLocations, future, attempt + 1, playerName);
             return;
         }
 
@@ -268,11 +268,8 @@ public class TeleportService {
                 int topY = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
                 int floorY = topY - 1;
                 if (floorY < level.getMinY()) {
-                    for (ServerPlayer participant : participants) {
-                        LanguageService.Language lang = languageService.getLanguage(participant);
-                        participant.sendSystemMessage(Messages.get(lang, Messages.MessageKey.ATTEMPT_Y_TOO_LOW, attempt + 1, playerName, x, z));
-                    }
-                    findRandomLocationAttempt(level, existingLocations, future, attempt + 1, playerName, participants);
+                    tellProgress(scatter, Messages.MessageKey.ATTEMPT_Y_TOO_LOW, attempt + 1, playerName, x, z);
+                    findRandomLocationAttempt(scatter, level, existingLocations, future, attempt + 1, playerName);
                     return;
                 }
 
@@ -286,33 +283,48 @@ public class TeleportService {
 
                 if (isSafeFloor(floor) && isPassable(level, feetPos) && isPassable(level, headPos)) {
                     if (debugEnabled) {
-                        for (ServerPlayer participant : participants) {
-                            LanguageService.Language lang = languageService.getLanguage(participant);
-                            participant.sendSystemMessage(Messages.get(lang, Messages.MessageKey.ATTEMPT_LOCATION_FOUND, attempt + 1, playerName, x, feetPos.getY(), z));
-                        }
+                        tell(scatter, Messages.MessageKey.ATTEMPT_LOCATION_FOUND, attempt + 1, playerName, x, feetPos.getY(), z);
                     }
                     future.complete(feetPos);
                 } else {
                     if (debugEnabled) {
-                        for (ServerPlayer participant : participants) {
-                            LanguageService.Language lang = languageService.getLanguage(participant);
-                            participant.sendSystemMessage(Messages.get(lang, Messages.MessageKey.ATTEMPT_UNSAFE_BLOCKS, attempt + 1, playerName, x, feetPos.getY(), z,
-                                    floor.getBlock().getName().getString(), feet.getBlock().getName().getString(), head.getBlock().getName().getString()));
-                        }
+                        tell(scatter, Messages.MessageKey.ATTEMPT_UNSAFE_BLOCKS, attempt + 1, playerName, x, feetPos.getY(), z,
+                                floor.getBlock().getName().getString(), feet.getBlock().getName().getString(), head.getBlock().getName().getString());
                     }
-                    findRandomLocationAttempt(level, existingLocations, future, attempt + 1, playerName, participants);
+                    findRandomLocationAttempt(scatter, level, existingLocations, future, attempt + 1, playerName);
                 }
             });
         }).exceptionally(ex -> {
             if (!cancelled) {
-                for (ServerPlayer participant : participants) {
-                    LanguageService.Language lang = languageService.getLanguage(participant);
-                    participant.sendSystemMessage(Messages.get(lang, Messages.MessageKey.CHUNK_LOAD_ERROR, ex.getMessage()));
-                }
-                findRandomLocationAttempt(level, existingLocations, future, attempt + 1, playerName, participants);
+                tellProgress(scatter, Messages.MessageKey.CHUNK_LOAD_ERROR, ex.getMessage());
+                findRandomLocationAttempt(scatter, level, existingLocations, future, attempt + 1, playerName);
             }
             return null;
         }).whenComplete((ignored, throwable) -> activeOperations.remove(chunkFuture));
+    }
+
+    private static List<ServerPlayer> onlinePlayers(MinecraftServer server, List<ParticipantTracker.Member> members) {
+        List<ServerPlayer> players = new ArrayList<>();
+        for (ParticipantTracker.Member member : members) {
+            ServerPlayer player = server.getPlayerList().getPlayer(member.id());
+            if (player != null) {
+                players.add(player);
+            }
+        }
+        return players;
+    }
+
+    private void tell(Scatter scatter, Messages.MessageKey key, Object... args) {
+        for (ServerPlayer player : onlinePlayers(scatter.server(), scatter.members())) {
+            player.sendSystemMessage(Messages.get(languageService.getLanguage(player), key, args));
+        }
+    }
+
+    /** Search details are useful while waiting for the start, but only flood the chat during a round. */
+    private void tellProgress(Scatter scatter, Messages.MessageKey key, Object... args) {
+        if (!scatter.relocation() || debugEnabled) {
+            tell(scatter, key, args);
+        }
     }
 
     private CompletableFuture<ChunkAccess> loadChunk(ServerLevel level, int chunkX, int chunkZ) {
@@ -366,7 +378,9 @@ public class TeleportService {
         return CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new));
     }
 
-    private CompletableFuture<Void> preloadAllChunksParallel(List<PlayerScatterTarget> targets, List<PlayerScatterTarget> allTargets) {
+    private CompletableFuture<Void> preloadAllChunksParallel(List<PlayerScatterTarget> targets, boolean relocation) {
+        int nearRadius = relocation ? RELOCATION_NEAR_RADIUS : START_NEAR_RADIUS;
+        int farRadius = nearRadius * 2;
         if (cancelled || targets.isEmpty()) {
             return CompletableFuture.completedFuture(null);
         }
@@ -380,15 +394,15 @@ public class TeleportService {
             int chunkZ = loc.getZ() >> 4;
             ServerLevel level = target.level();
 
-            for (int dx = -6; dx <= 6; dx++) {
-                for (int dz = -6; dz <= 6; dz++) {
+            for (int dx = -nearRadius; dx <= nearRadius; dx++) {
+                for (int dz = -nearRadius; dz <= nearRadius; dz++) {
                     nearChunkKeys.add(new ChunkKey(level, chunkX + dx, chunkZ + dz));
                 }
             }
 
-            for (int dx = -12; dx <= 12; dx++) {
-                for (int dz = -12; dz <= 12; dz++) {
-                    if (Math.abs(dx) <= 6 && Math.abs(dz) <= 6) {
+            for (int dx = -farRadius; dx <= farRadius; dx++) {
+                for (int dz = -farRadius; dz <= farRadius; dz++) {
+                    if (Math.abs(dx) <= nearRadius && Math.abs(dz) <= nearRadius) {
                         continue;
                     }
                     farChunkKeys.add(new ChunkKey(level, chunkX + dx, chunkZ + dz));
@@ -402,7 +416,7 @@ public class TeleportService {
         AtomicInteger totalLoaded = new AtomicInteger(0);
 
         MinecraftServer server = targets.get(0).level().getServer();
-        List<ServerPlayer> players = resolvePlayers(server, allTargets);
+        List<ServerPlayer> players = resolvePlayers(server, targets);
         server.execute(() -> {
             if (cancelled) {
                 return;
@@ -567,21 +581,26 @@ public class TeleportService {
         return players;
     }
 
-    private void teleportPlayer(ServerPlayer player, BlockPos pos) {
-        player.teleportTo(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5);
-        player.getInventory().clearContent();
-        player.setItemSlot(EquipmentSlot.HEAD, ItemStack.EMPTY);
-        player.setItemSlot(EquipmentSlot.CHEST, ItemStack.EMPTY);
-        player.setItemSlot(EquipmentSlot.LEGS, ItemStack.EMPTY);
-        player.setItemSlot(EquipmentSlot.FEET, ItemStack.EMPTY);
-        player.setItemSlot(EquipmentSlot.OFFHAND, ItemStack.EMPTY);
-        player.setRespawnPosition(new ServerPlayer.RespawnConfig(LevelData.RespawnData.of(player.level().dimension(), pos, player.getYRot(), player.getXRot()), true), false);
-
-        player.setPermanentlyInvulnerable(true);
-        invulnerabilityTicks.put(player.getUUID(), 500);
-
+    private void deliver(ServerPlayer player, ServerLevel level, BlockPos pos, boolean clearInventory) {
+        if (clearInventory) {
+            player.getInventory().clearContent();
+            player.setItemSlot(EquipmentSlot.HEAD, ItemStack.EMPTY);
+            player.setItemSlot(EquipmentSlot.CHEST, ItemStack.EMPTY);
+            player.setItemSlot(EquipmentSlot.LEGS, ItemStack.EMPTY);
+            player.setItemSlot(EquipmentSlot.FEET, ItemStack.EMPTY);
+            player.setItemSlot(EquipmentSlot.OFFHAND, ItemStack.EMPTY);
+        }
+        player.setRespawnPosition(new ServerPlayer.RespawnConfig(LevelData.RespawnData.of(level.dimension(), pos, player.getYRot(), player.getXRot()), true), false);
         LanguageService.Language lang = languageService.getLanguage(player);
         player.sendSystemMessage(Messages.get(lang, Messages.MessageKey.TELEPORTED_TO, formatLocation(pos)));
+        if (!player.isAlive()) {
+            // Cannot be teleported now, but will respawn at the new location.
+            return;
+        }
+        player.stopRiding();
+        player.teleportTo(level, pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5, Set.of(), player.getYRot(), player.getXRot(), false);
+        player.resetFallDistance();
+        protectionService.protect(player);
     }
 
     private boolean isSafeFloor(BlockState state) {
@@ -644,7 +663,7 @@ public class TeleportService {
         return bars;
     }
 
-    private void updateScatterBossBar(Map<LanguageService.Language, ServerBossEvent> bossBars, int ready, int total, String playerName, boolean searching) {
+    private void updateScatterBossBar(Map<LanguageService.Language, ServerBossEvent> bossBars, int ready, int total) {
         if (bossBars == null || total <= 0) {
             return;
         }
@@ -721,6 +740,7 @@ public class TeleportService {
 
     public void cancel() {
         cancelled = true;
+        pendingTeleports.clear();
         clearBossBar();
         for (CompletableFuture<?> operation : activeOperations) {
             if (operation != null && !operation.isDone()) {
@@ -728,26 +748,6 @@ public class TeleportService {
             }
         }
         activeOperations.clear();
-    }
-
-    public void tickInvulnerability(MinecraftServer server) {
-        if (invulnerabilityTicks.isEmpty()) {
-            return;
-        }
-        Iterator<Map.Entry<UUID, Integer>> iterator = invulnerabilityTicks.entrySet().iterator();
-        while (iterator.hasNext()) {
-            Map.Entry<UUID, Integer> entry = iterator.next();
-            int ticksLeft = entry.getValue() - 1;
-            if (ticksLeft <= 0) {
-                ServerPlayer player = server.getPlayerList().getPlayer(entry.getKey());
-                if (player != null) {
-                    player.setPermanentlyInvulnerable(false);
-                }
-                iterator.remove();
-                continue;
-            }
-            entry.setValue(ticksLeft);
-        }
     }
 
     public void onPlayerLanguageChanged(ServerPlayer player, LanguageService.Language oldLang, LanguageService.Language newLang) {
@@ -777,6 +777,13 @@ public class TeleportService {
 
     private String formatLocation(BlockPos pos) {
         return "(" + pos.getX() + ", " + pos.getY() + ", " + pos.getZ() + ")";
+    }
+
+    private record Scatter(MinecraftServer server, List<ParticipantTracker.Member> members, boolean relocation,
+                           Map<LanguageService.Language, ServerBossEvent> bossBars) {
+    }
+
+    private record PendingTeleport(ServerLevel level, BlockPos location, boolean clearInventory) {
     }
 
     private record PlayerScatterTarget(UUID playerId, ServerLevel level, BlockPos location) {

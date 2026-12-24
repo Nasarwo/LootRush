@@ -17,7 +17,7 @@ import org.bukkit.entity.Player;
 public class CommandService implements TabCompleter {
 	public static final String ADMIN_PERMISSION = "lootrush.admin";
 	private static final List<String> ADMIN_SUBCOMMANDS = List.of("start", "stop", "status", "role", "skip", "debug", "lang", "banlist");
-	private static final List<String> PLAYER_SUBCOMMANDS = List.of("vote");
+	private static final List<String> PLAYER_SUBCOMMANDS = List.of("vote", "relocate");
 
 	private final LanguageService languageService;
 	private final Consumer<CommandSender> handleStart;
@@ -29,6 +29,7 @@ public class CommandService implements TabCompleter {
 	private final Consumer<CommandSenderAndArgs> handleLang;
 	private final Consumer<CommandSenderAndArgs> handleBanlist;
 	private final Consumer<CommandSenderAndArgs> handleVote;
+	private final Consumer<CommandSenderAndArgs> handleRelocate;
 	private final Supplier<List<String>> banlistEntriesSupplier;
 
 	public CommandService(
@@ -42,6 +43,7 @@ public class CommandService implements TabCompleter {
 			Consumer<CommandSenderAndArgs> handleLang,
 			Consumer<CommandSenderAndArgs> handleBanlist,
 			Consumer<CommandSenderAndArgs> handleVote,
+			Consumer<CommandSenderAndArgs> handleRelocate,
 			Supplier<List<String>> banlistEntriesSupplier) {
 		this.languageService = languageService;
 		this.handleStart = handleStart;
@@ -53,6 +55,7 @@ public class CommandService implements TabCompleter {
 		this.handleLang = handleLang;
 		this.handleBanlist = handleBanlist;
 		this.handleVote = handleVote;
+		this.handleRelocate = handleRelocate;
 		this.banlistEntriesSupplier = banlistEntriesSupplier;
 	}
 
@@ -72,6 +75,9 @@ public class CommandService implements TabCompleter {
 		switch (subcommand) {
 		case "vote":
 			handleVote.accept(new CommandSenderAndArgs(sender, args));
+			return true;
+		case "relocate":
+			handleRelocate.accept(new CommandSenderAndArgs(sender, args));
 			return true;
 		case "start":
 			handleStart.accept(sender);
@@ -120,6 +126,12 @@ public class CommandService implements TabCompleter {
 			}
 			return options.stream()
 					.filter(option -> option.startsWith(args[0].toLowerCase(Locale.ROOT)))
+					.collect(Collectors.toList());
+		}
+
+		if (args.length == 2 && "relocate".equalsIgnoreCase(args[0])) {
+			return Arrays.asList("yes", "no").stream()
+					.filter(option -> option.startsWith(args[1].toLowerCase(Locale.ROOT)))
 					.collect(Collectors.toList());
 		}
 

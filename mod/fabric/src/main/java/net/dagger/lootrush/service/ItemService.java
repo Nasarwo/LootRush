@@ -134,6 +134,14 @@ public class ItemService {
         return List.copyOf(shuffled.subList(0, Math.min(count, shuffled.size())));
     }
 
+    /** Same, but never picks {@code excluded}. May return fewer items or none. */
+    public List<Item> pickRandomItems(int count, Collection<Item> excluded) {
+        List<Item> candidates = new ArrayList<>(itemPool);
+        candidates.removeAll(new HashSet<>(excluded));
+        Collections.shuffle(candidates, random);
+        return List.copyOf(candidates.subList(0, Math.min(count, candidates.size())));
+    }
+
     public boolean isItemInPool(Item item) {
         return itemPool.contains(item);
     }

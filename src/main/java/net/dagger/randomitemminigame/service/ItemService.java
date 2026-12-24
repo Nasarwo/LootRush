@@ -2,6 +2,7 @@ package net.dagger.randomitemminigame.service;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -115,6 +116,14 @@ public class ItemService {
 		List<Material> shuffled = new ArrayList<>(pool);
 		Collections.shuffle(shuffled, random);
 		return List.copyOf(shuffled.subList(0, Math.min(count, shuffled.size())));
+	}
+
+	/** Same, but never picks {@code excluded}. May return fewer items or none. */
+	public List<Material> pickRandomItems(int count, Collection<Material> excluded) {
+		List<Material> candidates = new ArrayList<>(itemPool);
+		candidates.removeAll(new HashSet<>(excluded));
+		Collections.shuffle(candidates, random);
+		return List.copyOf(candidates.subList(0, Math.min(count, candidates.size())));
 	}
 
 	public boolean isItemInPool(Material material) {

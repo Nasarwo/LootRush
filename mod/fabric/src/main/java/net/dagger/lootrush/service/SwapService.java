@@ -19,6 +19,7 @@ public class SwapService {
     private final int swapIntervalTicks;
 
     private final LanguageService languageService;
+    private final ProtectionService protectionService;
     private final Supplier<Boolean> canSwapSupplier;
     private final Supplier<List<ServerPlayer>> participantsSupplier;
     private final Consumer<Component> participantBroadcast;
@@ -28,16 +29,17 @@ public class SwapService {
     private boolean running = false;
     private long nextSwapTime = 0;
     private long gameStartTime = 0;
-    private final Map<UUID, Integer> invulnerabilityTicks = new HashMap<>();
 
     public SwapService(
             LanguageService languageService,
+            ProtectionService protectionService,
             Supplier<Boolean> canSwapSupplier,
             Supplier<List<ServerPlayer>> participantsSupplier,
             Consumer<Component> participantBroadcast,
             DoubleConsumer progressUpdater,
             int swapIntervalSeconds) {
         this.languageService = languageService;
+        this.protectionService = protectionService;
         this.canSwapSupplier = canSwapSupplier;
         this.participantsSupplier = participantsSupplier;
         this.participantBroadcast = participantBroadcast;
@@ -58,7 +60,6 @@ public class SwapService {
     }
 
     public void tick() {
-        tickInvulnerability();
         if (!running || !canSwapSupplier.get()) {
             return;
         }
@@ -124,37 +125,12 @@ public class SwapService {
 
             currentPlayer.setRespawnPosition(new ServerPlayer.RespawnConfig(targetState.respawnData(), true), false);
 
-            currentPlayer.setPermanentlyInvulnerable(true);
-            invulnerabilityTicks.put(currentPlayer.getUUID(), 500);
+            protectionService.protect(currentPlayer);
 
             currentPlayer.connection.send(new ClientboundSoundPacket(
                     BuiltInRegistries.SOUND_EVENT.wrapAsHolder(SoundEvents.ENDERMAN_TELEPORT), SoundSource.PLAYERS,
                     currentPlayer.getX(), currentPlayer.getY(), currentPlayer.getZ(),
                     1.0f, 1.0f, currentPlayer.getRandom().nextLong()));
-        }
-    }
-
-    private void tickInvulnerability() {
-        if (invulnerabilityTicks.isEmpty()) {
-            return;
-        }
-        Map<UUID, ServerPlayer> playersById = new HashMap<>();
-        for (ServerPlayer player : participantsSupplier.get()) {
-            playersById.put(player.getUUID(), player);
-        }
-        Iterator<Map.Entry<UUID, Integer>> iterator = invulnerabilityTicks.entrySet().iterator();
-        while (iterator.hasNext()) {
-            Map.Entry<UUID, Integer> entry = iterator.next();
-            int ticksLeft = entry.getValue() - 1;
-            if (ticksLeft <= 0) {
-                ServerPlayer player = playersById.get(entry.getKey());
-                if (player != null) {
-                    player.setPermanentlyInvulnerable(false);
-                }
-                iterator.remove();
-                continue;
-            }
-            entry.setValue(ticksLeft);
         }
     }
 

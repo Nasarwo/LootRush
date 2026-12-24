@@ -57,6 +57,18 @@ vote-seconds: 30
 # vote-options: Number of random items to offer, 2-5 (default 3)
 vote-options: 3
 
+# vote-rerolls: How many times a vote can replace all the items, 0-10 (default 3, 0 turns it off)
+vote-rerolls: 3
+
+# rejoin-seconds: Time to come back after leaving during a round, 0-3600 (default 300 seconds = 5 minutes)
+rejoin-seconds: 300
+
+# relocate-vote-minutes: How often to vote for new locations during a round, 0-600 (default 30, 0 turns it off)
+relocate-vote-minutes: 30
+
+# relocate-vote-seconds: Duration of that vote, 10-300 (default 60)
+relocate-vote-seconds: 60
+
 banned-items:
   - BEDROCK
   - BARRIER
@@ -65,6 +77,8 @@ banned-items:
 ```
 
 Upgrading from 1.6: an existing `config.yml` is not overwritten. To keep the 26.3 explorer maps out of the item pool, add `REGEX:^(?!FILLED_).*_MAP$` to `banned-items` or run `/lootrush banlist add REGEX:^(?!FILLED_).*_MAP$`.
+
+Upgrading from 1.7: partly oxidized copper (exposed and weathered, waxed or not) is banned by default in new configs only. For an existing one run `/lootrush banlist add REGEX:^(WAXED_)?(EXPOSED|WEATHERED)_.*`. New settings missing from the file use their defaults.
 
 ### Mod Configuration (NeoForge)
 
@@ -79,6 +93,10 @@ scatter-max-coord = 100000
 vote-enabled = true
 vote-seconds = 30
 vote-options = 3
+vote-rerolls = 3
+rejoin-seconds = 300
+relocate-vote-minutes = 30
+relocate-vote-seconds = 60
 
 banned-items = [
   "minecraft:bedrock",
@@ -99,11 +117,17 @@ Fabric generates `config/lootrush.json` with the same options and banned-item li
   "vote-enabled": true,
   "vote-seconds": 30,
   "vote-options": 3,
+  "vote-rerolls": 3,
+  "rejoin-seconds": 300,
+  "relocate-vote-minutes": 30,
+  "relocate-vote-seconds": 60,
   "banned-items": ["minecraft:bedrock", "minecraft:barrier", "REGEX:.*_spawn_egg"]
 }
 ```
 
 Upgrading the mods from 1.6: existing `lootrush-common.toml` and `lootrush.json` files are kept as they are. To keep the 26.3 explorer maps out of the item pool, add `REGEX:^minecraft:(?!filled_).*_map$` to `banned-items` or run `/lootrush banlist add REGEX:^minecraft:(?!filled_).*_map$`.
+
+Upgrading the mods from 1.7: to keep partly oxidized copper out of the item pool, run `/lootrush banlist add REGEX:^minecraft:(waxed_)?(exposed|weathered)_.*`. New settings are added to the file automatically.
 
 ### Requirements
 
@@ -160,12 +184,13 @@ Main command for managing the mini-game.
 - `/lootrush banlist` - shows the current banned-items list
 - `/lootrush banlist add <item|REGEX:...>` - adds an item or pattern to the ban list and saves the config
 - `/lootrush banlist remove <item|REGEX:...>` - removes an item or pattern from the ban list and saves the config
-- `/lootrush vote [number]` - reopens the item vote menu, or votes for option `number` (available to all players)
+- `/lootrush vote [number|reroll]` - reopens the item vote menu, votes for option `number` or for replacing all the items (available to all players)
+- `/lootrush relocate <yes|no>` - votes for or against new locations while that vote is running (available to all players)
 
 ##### Permissions
 
-- Paper: `lootrush.admin` permission for all commands except `vote` (default: operators only); `/lootrush vote` is available to every player
-- NeoForge and Fabric: Minecraft Game Master command level for all commands except `vote`; `/lootrush vote` is available to every player
+- Paper: `lootrush.admin` permission for all commands except `vote` and `relocate` (default: operators only); these two are available to every player
+- NeoForge and Fabric: Minecraft Game Master command level for all commands except `vote` and `relocate`; these two are available to every player
 
 ### Usage
 
@@ -234,8 +259,22 @@ Main command for managing the mini-game.
 - Players stay at spawn while voting; safe locations and chunks are prepared at the same time, so nobody sees their biome before the target is chosen
 - Each item shows its current vote count, your choice glows, and the clock at the bottom counts down the time left; a vote can be changed until the end, `/lootrush vote` reopens the menu
 - The vote ends after `vote-seconds` or as soon as every participant has voted. The item with the most votes wins; ties (and no votes at all) are settled randomly among the leaders
+- If nobody likes the items, vote for "Other items" (the ender pearl). It wins only with more votes than any item; then new items are offered and the timer starts over, up to `vote-rerolls` times per vote
 - `/lootrush skip` during the round picks a new random item without a new vote
 - Set `vote-enabled: false` to go back to a fully random target
+
+#### New Locations
+
+- Every `relocate-vote-minutes` of a round, participants get a "Yes / No" vote in chat for new locations for everyone
+- It passes with more than half of the participants still in the round; not answering or being offline counts as "no"
+- The round goes on during the search, only swaps are paused. Then everyone is teleported at once and keeps items, experience and lives; the respawn point moves to the new location
+
+#### Leaving and Joining
+
+- A participant who leaves has `rejoin-seconds` to come back and go on with the same items and lives; every exit gives the full time again
+- Whoever does not come back in time is out and joins as a spectator. If one participant is left, they win; if none, the round ends without a winner
+- Players who first join during a round spectate until it ends
+- Restarting the server ends the round
 
 #### Item Selection
 
@@ -330,6 +369,18 @@ vote-seconds: 30
 # vote-options: Сколько случайных предметов предлагать, 2–5 (по умолчанию 3)
 vote-options: 3
 
+# vote-rerolls: Сколько раз за голосование можно заменить все предметы, 0–10 (по умолчанию 3, 0 — отключить)
+vote-rerolls: 3
+
+# rejoin-seconds: Время на возврат после выхода во время раунда, 0–3600 (по умолчанию 300 секунд = 5 минут)
+rejoin-seconds: 300
+
+# relocate-vote-minutes: Раз в сколько минут раунда голосовать за новые локации, 0–600 (по умолчанию 30, 0 — отключить)
+relocate-vote-minutes: 30
+
+# relocate-vote-seconds: Длительность этого голосования, 10–300 (по умолчанию 60)
+relocate-vote-seconds: 60
+
 banned-items:
   - BEDROCK
   - BARRIER
@@ -338,6 +389,8 @@ banned-items:
 ```
 
 Обновление с 1.6: существующий `config.yml` не перезаписывается. Чтобы карты исследователя из 26.3 не попадали в пул предметов, добавьте `REGEX:^(?!FILLED_).*_MAP$` в `banned-items` или выполните `/lootrush banlist add REGEX:^(?!FILLED_).*_MAP$`.
+
+Обновление с 1.7: частично окисленная медь (exposed и weathered, в том числе вощёная) по умолчанию запрещена только в новых конфигах. Для существующего выполните `/lootrush banlist add REGEX:^(WAXED_)?(EXPOSED|WEATHERED)_.*`. Для новых настроек, которых нет в файле, действуют значения по умолчанию.
 
 ### Конфигурация мода (NeoForge)
 
@@ -352,6 +405,10 @@ scatter-max-coord = 100000
 vote-enabled = true
 vote-seconds = 30
 vote-options = 3
+vote-rerolls = 3
+rejoin-seconds = 300
+relocate-vote-minutes = 30
+relocate-vote-seconds = 60
 
 banned-items = [
   "minecraft:bedrock",
@@ -372,11 +429,17 @@ Fabric создаёт `config/lootrush.json` с теми же параметра
   "vote-enabled": true,
   "vote-seconds": 30,
   "vote-options": 3,
+  "vote-rerolls": 3,
+  "rejoin-seconds": 300,
+  "relocate-vote-minutes": 30,
+  "relocate-vote-seconds": 60,
   "banned-items": ["minecraft:bedrock", "minecraft:barrier", "REGEX:.*_spawn_egg"]
 }
 ```
 
 Обновление модов с 1.6: существующие `lootrush-common.toml` и `lootrush.json` сохраняются как есть. Чтобы карты исследователя из 26.3 не попадали в пул предметов, добавьте `REGEX:^minecraft:(?!filled_).*_map$` в `banned-items` или выполните `/lootrush banlist add REGEX:^minecraft:(?!filled_).*_map$`.
+
+Обновление модов с 1.7: чтобы частично окисленная медь не попадала в пул предметов, выполните `/lootrush banlist add REGEX:^minecraft:(waxed_)?(exposed|weathered)_.*`. Новые настройки добавятся в файл сами.
 
 ### Требования
 
@@ -433,12 +496,13 @@ Fabric создаёт `config/lootrush.json` с теми же параметра
 - `/lootrush banlist` - показывает текущий список запрещённых предметов
 - `/lootrush banlist add <item|REGEX:...>` - добавляет предмет или шаблон в banlist и сохраняет конфиг
 - `/lootrush banlist remove <item|REGEX:...>` - удаляет предмет или шаблон из banlist и сохраняет конфиг
-- `/lootrush vote [номер]` - снова открывает меню голосования или голосует за вариант `номер` (доступна всем игрокам)
+- `/lootrush vote [номер|reroll]` - снова открывает меню голосования, голосует за вариант `номер` или за замену всех предметов (доступна всем игрокам)
+- `/lootrush relocate <yes|no>` - голос за новые локации или против, пока идёт это голосование (доступна всем игрокам)
 
 ##### Разрешения
 
-- Paper: разрешение `lootrush.admin` для всех команд, кроме `vote` (по умолчанию только для операторов); `/lootrush vote` доступна всем игрокам
-- NeoForge и Fabric: уровень прав Minecraft Game Master для всех команд, кроме `vote`; `/lootrush vote` доступна всем игрокам
+- Paper: разрешение `lootrush.admin` для всех команд, кроме `vote` и `relocate` (по умолчанию только для операторов); эти две доступны всем игрокам
+- NeoForge и Fabric: уровень прав Minecraft Game Master для всех команд, кроме `vote` и `relocate`; эти две доступны всем игрокам
 
 ### Использование
 
@@ -507,8 +571,22 @@ Fabric создаёт `config/lootrush.json` с теми же параметра
 - Во время голосования игроки остаются на спавне, а безопасные точки и чанки готовятся параллельно — никто не видит свой биом до выбора цели
 - На каждом предмете видно число голосов, ваш выбор подсвечивается, а часы внизу показывают оставшееся время; голос можно менять до конца, `/lootrush vote` снова открывает меню
 - Голосование заканчивается через `vote-seconds` или сразу, как только проголосовали все участники. Побеждает предмет с наибольшим числом голосов; при ничьей (и если никто не проголосовал) победитель выбирается случайно среди лидеров
+- Если предметы не нравятся, голосуйте за «Другие предметы» (эндер-жемчуг). Замена побеждает, только если набрала больше голосов, чем любой предмет; тогда выпадают новые предметы и таймер начинается заново, не больше `vote-rerolls` раз за голосование
 - `/lootrush skip` во время раунда выбирает новый случайный предмет без повторного голосования
 - `vote-enabled: false` возвращает полностью случайный выбор цели
+
+#### Новые локации
+
+- Каждые `relocate-vote-minutes` минут раунда участники получают в чате голосование «Да / Нет» за новые локации для всех
+- Нужно больше половины участников, которые ещё в раунде; кто не ответил или вышел, считается голосом «нет»
+- Во время поиска раунд продолжается, приостанавливается только обмен местами. Затем всех телепортирует одновременно: вещи, опыт и жизни сохраняются, точка возрождения переносится на новое место
+
+#### Выход и вход во время раунда
+
+- У вышедшего участника есть `rejoin-seconds`, чтобы вернуться и продолжить с теми же вещами и жизнями; каждый выход снова даёт полное время
+- Кто не вернулся вовремя, выбывает и заходит уже наблюдателем. Если остался один участник, он побеждает; если никого — раунд завершается без победителя
+- Впервые зашедшие во время раунда наблюдают до его конца
+- Перезапуск сервера завершает раунд
 
 #### Выбор предметов
 

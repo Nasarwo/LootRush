@@ -10,10 +10,10 @@ load: STARTUP
 commands:
   lootrush:
     description: Управление мини-игрой
-    usage: /lootrush <start|stop|status|role|skip|debug|lang|banlist|vote>
+    usage: /lootrush <start|stop|status|role|skip|debug|lang|banlist|vote|relocate>
     aliases: [lr]
 
 permissions:
   lootrush.admin:
-    description: Позволяет управлять мини-игрой (все подкоманды, кроме vote)
+    description: Позволяет управлять мини-игрой (все подкоманды, кроме vote и relocate)
     default: op

@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
 
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.TextComponent;
@@ -39,18 +40,21 @@ import org.bukkit.scheduler.BukkitRunnable;
 /**
  * Item vote before a round: participants pick the target from a few random items
  * in a chest menu. The item with the most votes wins; ties and no votes are
- * resolved randomly among the leaders.
+ * resolved randomly among the leaders. If the reroll option gets more votes than any
+ * item, the vote starts over with new items.
  */
 public class VoteService implements Listener {
-	public record Settings(boolean enabled, int seconds, int options) {
+	public record Settings(boolean enabled, int seconds, int options, int rerolls) {
 		public static final int MIN_SECONDS = 5;
 		public static final int MAX_SECONDS = 300;
 		public static final int MIN_OPTIONS = 2;
 		public static final int MAX_OPTIONS = 5;
+		public static final int MAX_REROLLS = 10;
 
 		public Settings {
 			seconds = Math.max(MIN_SECONDS, Math.min(MAX_SECONDS, seconds));
 			options = Math.max(MIN_OPTIONS, Math.min(MAX_OPTIONS, options));
+			rerolls = Math.max(0, Math.min(MAX_REROLLS, rerolls));
 		}
 	}
 
@@ -61,8 +65,13 @@ public class VoteService implements Listener {
 		INVALID_OPTION
 	}
 
+	/** Option number of "replace all the items". */
+	public static final int REROLL_OPTION = 0;
+
 	private static final int MENU_SIZE = 27;
 	private static final int TIMER_SLOT = 22;
+	private static final int REROLL_SLOT = 26;
+	private static final int REROLL_INDEX = REROLL_OPTION - 1;
 	private static final int TICK_SECONDS = 5;
 
 	/** Marks our menu inventories so clicks in them can be recognized and cancelled. */
@@ -89,6 +98,11 @@ public class VoteService implements Listener {
 	private final Map<UUID, VoteMenu> openMenus = new HashMap<>();
 
 	private List<Material> options = List.of();
+	private final Set<Material> shownItems = new HashSet<>();
+	private Function<Set<Material>, List<Material>> itemSource;
+	/** Items for the next reroll; fewer than two means that rerolling is not possible. */
+	private List<Material> nextOptions = List.of();
+	private int rerollsLeft;
 	private CompletableFuture<Material> result;
 	private BukkitRunnable task;
 	private int durationSeconds;
@@ -107,14 +121,16 @@ public class VoteService implements Listener {
 	/**
 	 * Starts a vote among {@code participants}. The returned future completes on the
 	 * main thread with the chosen item, or exceptionally if the vote is cancelled.
+	 * {@code itemSource} picks items for a reroll and gets the ones already shown.
 	 */
-	public CompletableFuture<Material> start(Collection<? extends Player> participants, List<Material> options, int seconds) {
+	public CompletableFuture<Material> start(Collection<? extends Player> participants, List<Material> options, Settings settings,
+			Function<Set<Material>, List<Material>> itemSource) {
 		cancel();
-		session++;
-		this.options = List.copyOf(options);
-		this.durationSeconds = seconds;
-		this.secondsLeft = seconds;
-		votes.clear();
+		this.itemSource = itemSource;
+		this.rerollsLeft = settings.rerolls();
+		this.durationSeconds = settings.seconds();
+		shownItems.clear();
+		setOptions(options);
 		voters.clear();
 		for (Player player : participants) {
 			voters.add(player.getUniqueId());
@@ -150,14 +166,29 @@ public class VoteService implements Listener {
 		return result;
 	}
 
-	/** Records a vote for option {@code optionNumber} (1-based) and confirms it in chat. */
+	private void setOptions(List<Material> newOptions) {
+		session++;
+		options = List.copyOf(newOptions);
+		secondsLeft = durationSeconds;
+		votes.clear();
+		shownItems.addAll(options);
+		nextOptions = rerollsLeft > 0 ? itemSource.apply(Set.copyOf(shownItems)) : List.of();
+	}
+
+	private boolean canReroll() {
+		return rerollsLeft > 0 && nextOptions.size() >= Settings.MIN_OPTIONS;
+	}
+
+	/** Records a vote for option {@code optionNumber} (1-based or {@link #REROLL_OPTION}) and confirms it in chat. */
 	public VoteResult vote(Player player, int optionNumber) {
 		VoteResult voteResult = recordVote(player, optionNumber);
 		if (voteResult == VoteResult.ACCEPTED) {
 			LanguageService.Language lang = languageService.getLanguage(player);
 			player.sendMessage(Component.text()
 					.append(Messages.get(lang, Messages.MessageKey.VOTE_CAST))
-					.append(itemName(options.get(optionNumber - 1)).color(NamedTextColor.AQUA))
+					.append(optionNumber == REROLL_OPTION
+							? Messages.get(lang, Messages.MessageKey.VOTE_REROLL)
+							: itemName(options.get(optionNumber - 1)).color(NamedTextColor.AQUA))
 					.build());
 		}
 		return voteResult;
@@ -183,6 +214,19 @@ public class VoteService implements Listener {
 		closeMenus();
 		if (result != null && !result.isDone()) {
 			result.completeExceptionally(new CancellationException("Vote cancelled"));
+		}
+	}
+
+	/** A player who is out of the round no longer votes. */
+	public void removeVoter(UUID playerId) {
+		if (!voters.remove(playerId)) {
+			return;
+		}
+		votes.remove(playerId);
+		VoteMenu menu = openMenus.remove(playerId);
+		Player player = Bukkit.getPlayer(playerId);
+		if (menu != null && player != null && isViewing(player, menu)) {
+			player.closeInventory(InventoryCloseEvent.Reason.PLUGIN);
 		}
 	}
 
@@ -263,12 +307,25 @@ public class VoteService implements Listener {
 		return leaders.get(random.nextInt(leaders.size()));
 	}
 
+	/** Whether to replace the items: strictly more votes than any item, so ties keep the items. */
+	static boolean rerollWins(int[] counts, int rerollVotes) {
+		for (int count : counts) {
+			if (count >= rerollVotes) {
+				return false;
+			}
+		}
+		return rerollVotes > 0;
+	}
+
 	/** Menu slot of option {@code index} out of {@code count}: centered in the middle row, one slot apart. */
 	static int optionSlot(int index, int count) {
 		return 13 - (count - 1) + index * 2;
 	}
 
 	private int optionAtSlot(int slot) {
+		if (slot == REROLL_SLOT && canReroll()) {
+			return REROLL_OPTION;
+		}
 		for (int i = 0; i < options.size(); i++) {
 			if (optionSlot(i, options.size()) == slot) {
 				return i + 1;
@@ -284,7 +341,7 @@ public class VoteService implements Listener {
 		if (!voters.contains(player.getUniqueId())) {
 			return VoteResult.NOT_PARTICIPANT;
 		}
-		if (optionNumber < 1 || optionNumber > options.size()) {
+		if (optionNumber == REROLL_OPTION ? !canReroll() : optionNumber < 1 || optionNumber > options.size()) {
 			return VoteResult.INVALID_OPTION;
 		}
 		votes.put(player.getUniqueId(), optionNumber - 1);
@@ -298,9 +355,21 @@ public class VoteService implements Listener {
 	private int[] counts() {
 		int[] counts = new int[options.size()];
 		for (int index : votes.values()) {
-			counts[index]++;
+			if (index != REROLL_INDEX) {
+				counts[index]++;
+			}
 		}
 		return counts;
+	}
+
+	private int rerollVotes() {
+		int count = 0;
+		for (int index : votes.values()) {
+			if (index == REROLL_INDEX) {
+				count++;
+			}
+		}
+		return count;
 	}
 
 	private boolean allVotersVoted() {
@@ -319,17 +388,37 @@ public class VoteService implements Listener {
 	}
 
 	private void finishIfActive() {
-		if (isActive()) {
+		// Votes may have been cleared by a reroll since this was scheduled.
+		if (isActive() && allVotersVoted()) {
 			finish();
 		}
 	}
 
+	private void reroll() {
+		rerollsLeft--;
+		setOptions(nextOptions);
+		for (Player player : Bukkit.getOnlinePlayers()) {
+			player.sendMessage(Messages.get(languageService.getLanguage(player), Messages.MessageKey.VOTE_REROLLED));
+		}
+		for (UUID voter : voters) {
+			Player player = Bukkit.getPlayer(voter);
+			if (player != null) {
+				sendChatOptions(player);
+				openMenu(player);
+			}
+		}
+	}
+
 	private void finish() {
+		int[] counts = counts();
+		if (canReroll() && rerollWins(counts, rerollVotes())) {
+			reroll();
+			return;
+		}
 		if (task != null) {
 			task.cancel();
 			task = null;
 		}
-		int[] counts = counts();
 		int winnerIndex = pickWinner(counts, random);
 		Material winner = options.get(winnerIndex);
 		closeMenus();
@@ -377,6 +466,22 @@ public class VoteService implements Listener {
 			inventory.setItem(optionSlot(i, options.size()), item);
 		}
 
+		if (canReroll()) {
+			boolean isChosen = chosen != null && chosen == REROLL_INDEX;
+			ItemStack reroll = new ItemStack(Material.ENDER_PEARL);
+			reroll.editMeta(meta -> {
+				meta.displayName(plain(Messages.get(lang, Messages.MessageKey.VOTE_REROLL))
+						.decoration(TextDecoration.BOLD, isChosen));
+				meta.lore(List.of(
+						plain(Messages.get(lang, Messages.MessageKey.VOTE_MENU_VOTES, rerollVotes())),
+						plain(Messages.get(lang, Messages.MessageKey.VOTE_REROLL_LEFT, rerollsLeft)),
+						Component.empty(),
+						plain(Messages.get(lang, isChosen ? Messages.MessageKey.VOTE_MENU_YOUR_CHOICE : Messages.MessageKey.VOTE_MENU_CLICK))));
+				meta.setEnchantmentGlintOverride(isChosen ? Boolean.TRUE : null);
+			});
+			inventory.setItem(REROLL_SLOT, reroll);
+		}
+
 		ItemStack timer = new ItemStack(Material.CLOCK, Math.max(1, Math.min(64, secondsLeft)));
 		timer.editMeta(meta -> {
 			meta.displayName(plain(Messages.get(lang, Messages.MessageKey.VOTE_MENU_TIMER, Math.max(0, secondsLeft))));
@@ -414,25 +519,33 @@ public class VoteService implements Listener {
 		TextComponent.Builder line = Component.text()
 				.append(Messages.get(lang, Messages.MessageKey.VOTE_STARTED, durationSeconds));
 		for (int i = 0; i < options.size(); i++) {
-			int optionNumber = i + 1;
-			line.append(Component.text(" "))
-					.append(Component.text("[", NamedTextColor.GRAY)
-							.append(itemName(options.get(i)).color(NamedTextColor.AQUA))
-							.append(Component.text("]", NamedTextColor.GRAY))
-							.hoverEvent(HoverEvent.showText(Messages.get(lang, Messages.MessageKey.VOTE_BUTTON_TOOLTIP)))
-							.clickEvent(ClickEvent.callback(audience -> {
-								if (audience instanceof Player clicker) {
-									voteFromCallback(clicker, chatSession, optionNumber);
-								}
-							}, callbackOptions())));
+			line.append(chatButton(itemName(options.get(i)).color(NamedTextColor.AQUA),
+					Messages.get(lang, Messages.MessageKey.VOTE_BUTTON_TOOLTIP), chatSession, i + 1));
+		}
+		if (canReroll()) {
+			line.append(chatButton(Messages.get(lang, Messages.MessageKey.VOTE_REROLL),
+					Messages.get(lang, Messages.MessageKey.VOTE_REROLL_TOOLTIP), chatSession, REROLL_OPTION));
 		}
 		player.sendMessage(line.build());
+	}
+
+	private Component chatButton(Component label, Component tooltip, long chatSession, int optionNumber) {
+		return Component.text(" ")
+				.append(Component.text("[", NamedTextColor.GRAY)
+						.append(label)
+						.append(Component.text("]", NamedTextColor.GRAY))
+						.hoverEvent(HoverEvent.showText(tooltip))
+						.clickEvent(ClickEvent.callback(audience -> {
+							if (audience instanceof Player clicker) {
+								voteFromCallback(clicker, chatSession, optionNumber);
+							}
+						}, callbackOptions())));
 	}
 
 	private void voteFromCallback(Player player, long callbackSession, int optionNumber) {
 		if (callbackSession != session) {
 			LanguageService.Language lang = languageService.getLanguage(player);
-			player.sendMessage(Messages.get(lang, Messages.MessageKey.VOTE_NOT_ACTIVE));
+			player.sendMessage(Messages.get(lang, isActive() ? Messages.MessageKey.VOTE_OUTDATED : Messages.MessageKey.VOTE_NOT_ACTIVE));
 			return;
 		}
 		sendFailure(player, vote(player, optionNumber));
